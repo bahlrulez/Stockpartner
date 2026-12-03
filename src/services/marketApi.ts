@@ -5,7 +5,7 @@ export const mapTickerSymbol = (ticker: string, region: 'india' | 'us'): string 
   const cleanTicker = ticker.trim().toUpperCase();
 
   if (region === 'india') {
-    if (cleanTicker.startsWith('^')) return cleanTicker;
+    if (cleanTicker.startsWith('^') || cleanTicker === 'NIFTY_MIDCAP_100.NS') return cleanTicker;
     if (cleanTicker.endsWith('.NSE')) {
       return cleanTicker.replace('.NSE', '.NS');
     }
@@ -26,19 +26,41 @@ export const mapTickerSymbol = (ticker: string, region: 'india' | 'us'): string 
   return cleanTicker;
 };
 
-// Map dashboard Index IDs to Yahoo Finance index tickers
+// Map dashboard Index IDs to verified Yahoo Finance index tickers
 export const INDEX_YAHOO_SYMBOLS: Record<string, string> = {
   'nifty-50': '^NSEI',
   'sensex': '^BSESN',
   'nifty-bank': '^NSEBANK',
   'nifty-it': '^CNXIT',
-  'nifty-midcap-100': '^CRSMID',
+  'nifty-midcap-100': 'NIFTY_MIDCAP_100.NS',
   'nifty-smallcap-100': '^CNXSC',
   'sp500': '^GSPC',
   'nasdaq': '^NDX',
   'dow': '^DJI',
   'russell': '^RUT',
 };
+
+export interface ServerQuote {
+  symbol: string;
+  name?: string;
+  currency?: string;
+  price: number;
+  previousClose: number;
+  change: number;
+  percentChange: number;
+  dayHigh?: number;
+  dayLow?: number;
+  week52High?: number;
+  week52Low?: number;
+  volume?: number;
+  sparkline: number[];
+}
+
+export interface BatchQuotesResponse {
+  quotes: Record<string, ServerQuote>;
+  fetchedAt: string;
+  source: 'api' | 'proxy';
+}
 
 const determineAssetType = (symbol: string): AssetType => {
   const s = symbol.toUpperCase();
@@ -130,20 +152,22 @@ const findPriceClosestToTimestamp = (
   return price && Number.isFinite(price) ? price : null;
 };
 
+interface YahooChartMeta {
+  regularMarketPrice?: number;
+  chartPreviousClose?: number;
+  previousClose?: number;
+  regularMarketDayHigh?: number;
+  regularMarketDayLow?: number;
+  fiftyTwoWeekHigh?: number;
+  fiftyTwoWeekLow?: number;
+  regularMarketVolume?: number;
+  currency?: string;
+  longName?: string;
+  shortName?: string;
+}
+
 interface YahooChartResult {
-  meta: {
-    regularMarketPrice?: number;
-    chartPreviousClose?: number;
-    previousClose?: number;
-    regularMarketDayHigh?: number;
-    regularMarketDayLow?: number;
-    fiftyTwoWeekHigh?: number;
-    fiftyTwoWeekLow?: number;
-    regularMarketVolume?: number;
-    currency?: string;
-    longName?: string;
-    shortName?: string;
-  };
+  meta: YahooChartMeta;
   timestamp?: number[];
   indicators?: {
     quote?: Array<{
@@ -152,14 +176,30 @@ interface YahooChartResult {
   };
 }
 
-// Resilient Yahoo Finance chart fetcher with CORS proxy fallback and timeout
-const fetchYahooChart = async (
+interface ApiSingleChartResponse {
+  symbol: string;
+  quote?: ServerQuote;
+  meta?: YahooChartMeta;
+  timestamps?: number[];
+  closes?: number[];
+  fetchedAt?: string;
+  error?: string;
+}
+
+const safeNumber = (val: unknown, fallback: number): number => {
+  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+};
+
+// Direct browser CORS proxy fallback (only used if /api/market is unavailable locally, e.g. plain `vite dev`)
+const fetchYahooChartViaProxy = async (
   yahooSymbol: string,
-  range = '5d',
+  range = '1d',
   interval = '15m',
   timeoutMs = 5500
 ): Promise<YahooChartResult> => {
-  const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSymbol)}?range=${range}&interval=${interval}`;
+  const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+    yahooSymbol
+  )}?range=${range}&interval=${interval}`;
   const proxyUrls = [
     `https://api.allorigins.win/raw?url=${encodeURIComponent(yahooUrl)}`,
     `https://corsproxy.io/?${encodeURIComponent(yahooUrl)}`,
@@ -194,24 +234,239 @@ const fetchYahooChart = async (
   throw lastError;
 };
 
-const safeNumber = (val: unknown, fallback: number): number => {
-  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+// Check if /api/market is unavailable (e.g. local `vite dev` returning 404 or index.html)
+const tryFetchApiSingleChart = async (
+  yahooSymbol: string,
+  range: string,
+  interval: string
+): Promise<{ unavailable: boolean; data?: ApiSingleChartResponse }> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch(
+      `/api/market?symbol=${encodeURIComponent(yahooSymbol)}&range=${encodeURIComponent(
+        range
+      )}&interval=${encodeURIComponent(interval)}`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+
+    const contentType = resp.headers.get('content-type') || '';
+    if (resp.status === 404 || !contentType.includes('application/json')) {
+      return { unavailable: true };
+    }
+
+    const data = (await resp.json()) as ApiSingleChartResponse;
+    if (!resp.ok || data.error) {
+      throw new Error(data.error || `API returned ${resp.status}`);
+    }
+    return { unavailable: false, data };
+  } catch (err) {
+    clearTimeout(timer);
+    if (err instanceof SyntaxError) {
+      return { unavailable: true };
+    }
+    throw err;
+  }
 };
 
-// Main Asynchronous fetch function for StocksExplorerView
+// Batch fetch live quotes via Vercel Serverless `/api/market?symbols=...` first (auto-chunks >30 symbols)
+export const fetchLiveBatchQuotes = async (
+  yahooSymbols: string[]
+): Promise<BatchQuotesResponse> => {
+  const uniqueSymbols = Array.from(new Set(yahooSymbols.filter(Boolean)));
+  if (uniqueSymbols.length === 0) {
+    return { quotes: {}, fetchedAt: new Date().toISOString(), source: 'api' };
+  }
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueSymbols.length; i += 30) {
+    chunks.push(uniqueSymbols.slice(i, i + 30));
+  }
+
+  const fetchChunk = async (chunk: string[]): Promise<BatchQuotesResponse> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+
+    try {
+      const resp = await fetch(
+        `/api/market?symbols=${encodeURIComponent(chunk.join(','))}`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timer);
+
+      const contentType = resp.headers.get('content-type') || '';
+      if (resp.status === 404 || !contentType.includes('application/json')) {
+        return fetchBatchViaProxyFallback(chunk);
+      }
+
+      const data = (await resp.json()) as {
+        quotes?: Record<string, ServerQuote>;
+        fetchedAt?: string;
+        error?: string;
+      };
+
+      if (!resp.ok || !data.quotes || Object.keys(data.quotes).length === 0) {
+        throw new Error(data.error || 'Upstream market quote fetch failed');
+      }
+
+      return {
+        quotes: data.quotes,
+        fetchedAt: data.fetchedAt || new Date().toISOString(),
+        source: 'api',
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      if (err instanceof SyntaxError) {
+        return fetchBatchViaProxyFallback(chunk);
+      }
+      throw err;
+    }
+  };
+
+  const settled = await Promise.allSettled(chunks.map((c) => fetchChunk(c)));
+  const mergedQuotes: Record<string, ServerQuote> = {};
+  let latestTimestamp = new Date().toISOString();
+  let source: 'api' | 'proxy' = 'api';
+
+  for (const res of settled) {
+    if (res.status === 'fulfilled') {
+      Object.assign(mergedQuotes, res.value.quotes);
+      latestTimestamp = res.value.fetchedAt;
+      source = res.value.source;
+    }
+  }
+
+  if (Object.keys(mergedQuotes).length === 0) {
+    throw new Error('Upstream market quote fetch failed');
+  }
+
+  return {
+    quotes: mergedQuotes,
+    fetchedAt: latestTimestamp,
+    source,
+  };
+};
+
+const fetchBatchViaProxyFallback = async (
+  yahooSymbols: string[]
+): Promise<BatchQuotesResponse> => {
+  const quotes: Record<string, ServerQuote> = {};
+  const chunk = yahooSymbols.slice(0, 12);
+
+  await Promise.allSettled(
+    chunk.map(async (sym) => {
+      const result = await fetchYahooChartViaProxy(sym, '1d', '15m', 4500);
+      const rawCloses = (result.indicators?.quote?.[0]?.close || []).filter(
+        (n): n is number => typeof n === 'number' && Number.isFinite(n)
+      );
+      const price = safeNumber(
+        result.meta.regularMarketPrice,
+        rawCloses[rawCloses.length - 1] ?? 0
+      );
+      const prev = safeNumber(
+        result.meta.chartPreviousClose ?? result.meta.previousClose,
+        price
+      );
+      if (price > 0 && prev > 0) {
+        const change = Number((price - prev).toFixed(2));
+        const percentChange = Number(((change / prev) * 100).toFixed(2));
+        quotes[sym] = {
+          symbol: sym,
+          name: result.meta.longName || result.meta.shortName,
+          currency: result.meta.currency,
+          price: Number(price.toFixed(2)),
+          previousClose: Number(prev.toFixed(2)),
+          change,
+          percentChange,
+          dayHigh: result.meta.regularMarketDayHigh,
+          dayLow: result.meta.regularMarketDayLow,
+          week52High: result.meta.fiftyTwoWeekHigh,
+          week52Low: result.meta.fiftyTwoWeekLow,
+          volume: result.meta.regularMarketVolume,
+          sparkline: rawCloses.length >= 4 ? rawCloses.slice(-26) : [prev, price],
+        };
+      }
+    })
+  );
+
+  if (Object.keys(quotes).length === 0) {
+    throw new Error('Market data unavailable locally and via proxy fallback.');
+  }
+
+  return {
+    quotes,
+    fetchedAt: new Date().toISOString(),
+    source: 'proxy',
+  };
+};
+
+// Apply a ServerQuote onto a MarketIndex cleanly (never writing NaN)
+export const applyQuoteToIndex = (index: MarketIndex, quote: ServerQuote): MarketIndex => {
+  if (!Number.isFinite(quote.price) || quote.price <= 0) return index;
+  return {
+    ...index,
+    value: quote.price,
+    prevClose: Number.isFinite(quote.previousClose) ? quote.previousClose : index.prevClose,
+    change: Number.isFinite(quote.change) ? quote.change : index.change,
+    percentChange: Number.isFinite(quote.percentChange) ? quote.percentChange : index.percentChange,
+    high: safeNumber(quote.dayHigh, index.high),
+    low: safeNumber(quote.dayLow, index.low),
+    sparkline: quote.sparkline && quote.sparkline.length >= 2 ? quote.sparkline : index.sparkline,
+  };
+};
+
+// Apply a ServerQuote onto a MarketStock cleanly (never writing NaN)
+export const applyQuoteToStock = (stock: MarketStock, quote: ServerQuote): MarketStock => {
+  if (!Number.isFinite(quote.price) || quote.price <= 0) return stock;
+  const rawVol = quote.volume;
+  const volumeLabel =
+    typeof rawVol === 'number' && Number.isFinite(rawVol) && rawVol > 0
+      ? rawVol >= 1_000_000
+        ? `${(rawVol / 1_000_000).toFixed(2)}M`
+        : `${(rawVol / 1_000).toFixed(1)}K`
+      : stock.volume;
+
+  return {
+    ...stock,
+    price: quote.price,
+    change: Number.isFinite(quote.change) ? quote.change : stock.change,
+    percentChange: Number.isFinite(quote.percentChange) ? quote.percentChange : stock.percentChange,
+    dayHigh: safeNumber(quote.dayHigh, stock.dayHigh),
+    dayLow: safeNumber(quote.dayLow, stock.dayLow),
+    week52High: safeNumber(quote.week52High, stock.week52High),
+    week52Low: safeNumber(quote.week52Low, stock.week52Low),
+    volume: volumeLabel,
+    sparkline: quote.sparkline && quote.sparkline.length >= 2 ? quote.sparkline : stock.sparkline,
+  };
+};
+
+// Main Asynchronous fetch function for StocksExplorerView (routes through /api/market first)
 export const fetchLiveAsset = async (
   ticker: string,
   region: 'india' | 'us'
 ): Promise<FinancialAsset> => {
   const mappedSymbol = mapTickerSymbol(ticker, region);
-  const result = await fetchYahooChart(mappedSymbol, '5y', '1d', 7000);
 
-  const meta = result.meta;
-  const timestamps = result.timestamp || [];
-  const rawCloses = result.indicators?.quote?.[0]?.close || [];
-  const closePrices = rawCloses.map((p) => (typeof p === 'number' && Number.isFinite(p) ? p : NaN));
+  let meta: YahooChartMeta | undefined;
+  let timestamps: number[];
+  let closePrices: number[];
 
-  if (timestamps.length === 0 || closePrices.length === 0) {
+  const apiAttempt = await tryFetchApiSingleChart(mappedSymbol, '5y', '1d');
+  if (!apiAttempt.unavailable && apiAttempt.data) {
+    meta = apiAttempt.data.meta;
+    timestamps = apiAttempt.data.timestamps || [];
+    closePrices = apiAttempt.data.closes || [];
+  } else {
+    const result = await fetchYahooChartViaProxy(mappedSymbol, '5y', '1d', 7000);
+    meta = result.meta;
+    timestamps = result.timestamp || [];
+    closePrices = (result.indicators?.quote?.[0]?.close || []).map((p) =>
+      typeof p === 'number' && Number.isFinite(p) ? p : NaN
+    );
+  }
+
+  if (!meta || timestamps.length === 0 || closePrices.length === 0) {
     throw new Error(`No price timeline history found for "${ticker}".`);
   }
 
@@ -261,83 +516,22 @@ export const fetchLiveAsset = async (
   };
 };
 
-// Fetch live quote & intraday sparkline for a MarketIndex (gracefully falls back if rate-limited)
-export const fetchLiveIndexUpdate = async (index: MarketIndex): Promise<MarketIndex> => {
-  const yahooSym = INDEX_YAHOO_SYMBOLS[index.id];
-  if (!yahooSym) return index;
-
-  try {
-    const result = await fetchYahooChart(yahooSym, '1d', '15m', 4500);
-    const meta = result.meta;
-    const rawCloses = (result.indicators?.quote?.[0]?.close || []).filter(
-      (n): n is number => typeof n === 'number' && Number.isFinite(n)
-    );
-    const liveVal = safeNumber(meta.regularMarketPrice, rawCloses[rawCloses.length - 1] ?? index.value);
-    const prevClose = safeNumber(meta.chartPreviousClose ?? meta.previousClose, index.prevClose);
-    if (liveVal <= 0 || prevClose <= 0) return index;
-
-    const change = Number((liveVal - prevClose).toFixed(2));
-    const percentChange = Number(((change / prevClose) * 100).toFixed(2));
-    const sparkline = rawCloses.length >= 6 ? rawCloses.slice(-26) : index.sparkline;
-
-    return {
-      ...index,
-      value: Number(liveVal.toFixed(2)),
-      prevClose: Number(prevClose.toFixed(2)),
-      change: Number.isFinite(change) ? change : index.change,
-      percentChange: Number.isFinite(percentChange) ? percentChange : index.percentChange,
-      high: safeNumber(meta.regularMarketDayHigh, index.high),
-      low: safeNumber(meta.regularMarketDayLow, index.low),
-      sparkline,
-    };
-  } catch {
-    return index;
-  }
-};
-
-// Fetch live quote & daily % change for a MarketStock via the Yahoo Finance pipeline
+// Fetch live quote & daily % change for a single MarketStock via /api/market first
 export const fetchLiveStockUpdate = async (stock: MarketStock): Promise<MarketStock> => {
   const yahooSym = mapTickerSymbol(stock.symbol, stock.region);
   try {
-    const result = await fetchYahooChart(yahooSym, '1d', '15m', 4500);
-    const meta = result.meta;
-    const rawCloses = (result.indicators?.quote?.[0]?.close || []).filter(
-      (n): n is number => typeof n === 'number' && Number.isFinite(n)
-    );
-    const livePrice = safeNumber(meta.regularMarketPrice, rawCloses[rawCloses.length - 1] ?? stock.price);
-    const prevClose = safeNumber(meta.chartPreviousClose ?? meta.previousClose, stock.price / (1 + stock.percentChange / 100));
-    if (livePrice <= 0 || prevClose <= 0) return stock;
-
-    const change = Number((livePrice - prevClose).toFixed(2));
-    const percentChange = Number(((change / prevClose) * 100).toFixed(2));
-    const sparkline = rawCloses.length >= 6 ? rawCloses.slice(-24) : stock.sparkline;
-
-    const rawVol = meta.regularMarketVolume;
-    const volumeLabel =
-      typeof rawVol === 'number' && Number.isFinite(rawVol) && rawVol > 0
-        ? rawVol >= 1_000_000
-          ? `${(rawVol / 1_000_000).toFixed(2)}M`
-          : `${(rawVol / 1_000).toFixed(1)}K`
-        : stock.volume;
-
-    return {
-      ...stock,
-      price: Number(livePrice.toFixed(2)),
-      change: Number.isFinite(change) ? change : stock.change,
-      percentChange: Number.isFinite(percentChange) ? percentChange : stock.percentChange,
-      dayHigh: safeNumber(meta.regularMarketDayHigh, stock.dayHigh),
-      dayLow: safeNumber(meta.regularMarketDayLow, stock.dayLow),
-      week52High: safeNumber(meta.fiftyTwoWeekHigh, stock.week52High),
-      week52Low: safeNumber(meta.fiftyTwoWeekLow, stock.week52Low),
-      volume: volumeLabel,
-      sparkline,
-    };
+    const batch = await fetchLiveBatchQuotes([yahooSym]);
+    const quote = batch.quotes[yahooSym];
+    if (quote) {
+      return applyQuoteToStock(stock, quote);
+    }
+    return stock;
   } catch {
     return stock;
   }
 };
 
-// Fetch historical price series for StockDetailModal (1D, 1W, 1M, 1Y, 3Y, 5Y)
+// Fetch historical price series for StockDetailModal (1D, 1W, 1M, 1Y, 3Y, 5Y) via /api/market first
 export const fetchLiveStockSeries = async (
   stock: MarketStock,
   timeframe: '1D' | '1W' | '1M' | '1Y' | '3Y' | '5Y'
@@ -354,9 +548,18 @@ export const fetchLiveStockSeries = async (
 
   const cfg = rangeMap[timeframe];
   try {
-    const result = await fetchYahooChart(yahooSym, cfg.range, cfg.interval, 5000);
-    const timestamps = result.timestamp || [];
-    const closes = result.indicators?.quote?.[0]?.close || [];
+    let timestamps: number[] = [];
+    let closes: Array<number | null> = [];
+
+    const apiAttempt = await tryFetchApiSingleChart(yahooSym, cfg.range, cfg.interval);
+    if (!apiAttempt.unavailable && apiAttempt.data) {
+      timestamps = apiAttempt.data.timestamps || [];
+      closes = apiAttempt.data.closes || [];
+    } else {
+      const result = await fetchYahooChartViaProxy(yahooSym, cfg.range, cfg.interval, 5000);
+      timestamps = result.timestamp || [];
+      closes = result.indicators?.quote?.[0]?.close || [];
+    }
 
     const points: { t: number; v: number }[] = [];
     for (let i = 0; i < Math.min(timestamps.length, closes.length); i++) {
@@ -372,7 +575,12 @@ export const fetchLiveStockSeries = async (
     const labels = points.map((p) => {
       const d = new Date(p.t * 1000);
       if (timeframe === '1D' || timeframe === '1W') {
-        return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', month: 'short', day: 'numeric' });
+        return d.toLocaleTimeString('en-US', {
+          hour: '2-digit',
+          minute: '2-digit',
+          month: 'short',
+          day: 'numeric',
+        });
       }
       return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' });
     });

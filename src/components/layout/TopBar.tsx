@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import type { MarketIndex, MarketStock, NavSection } from '../../types/financial';
-import { Search, Sun, Moon, RefreshCw, Menu, ArrowLeftRight } from 'lucide-react';
+import { Search, Sun, Moon, RefreshCw, Menu, ArrowLeftRight, AlertTriangle } from 'lucide-react';
 
 interface TopBarProps {
   stocks: MarketStock[];
@@ -17,6 +17,8 @@ interface TopBarProps {
   isRefreshing: boolean;
   isLive: boolean;
   onToggleLive: () => void;
+  dataStatus: 'syncing' | 'live' | 'delayed';
+  lastSyncedAt: string | null;
   compareCount: number;
   onOpenCompare: () => void;
   onOpenMobileMenu: () => void;
@@ -37,6 +39,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   isRefreshing,
   isLive,
   onToggleLive,
+  dataStatus,
+  lastSyncedAt,
   compareCount,
   onOpenCompare,
   onOpenMobileMenu,
@@ -208,6 +212,31 @@ export const TopBar: React.FC<TopBarProps> = ({
             US Market
           </button>
         </div>
+
+        {/* Data Status / Delayed Retry Pill */}
+        {dataStatus === 'delayed' && (
+          <button
+            onClick={onRefresh}
+            title={
+              lastSyncedAt
+                ? `Last live sync: ${new Date(lastSyncedAt).toLocaleTimeString()} — Click to retry`
+                : 'Live quote fetch failed — Click to retry'
+            }
+            className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-[11px] font-semibold hover:bg-amber-500/20 transition cursor-pointer"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Data delayed
+              {lastSyncedAt
+                ? ` (${new Date(lastSyncedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })})`
+                : ''}{' '}
+              • Retry
+            </span>
+          </button>
+        )}
 
         {/* Compare Queue Pill if items selected */}
         {compareCount > 0 && (

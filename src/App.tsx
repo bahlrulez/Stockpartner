@@ -9,7 +9,13 @@ import {
   MARKET_NEWS_DATA,
   MARKET_INSIGHTS_DATA,
 } from './services/marketDashboardData';
-import { fetchLiveIndexUpdate, fetchLiveStockUpdate } from './services/marketApi';
+import {
+  INDEX_YAHOO_SYMBOLS,
+  mapTickerSymbol,
+  fetchLiveBatchQuotes,
+  applyQuoteToIndex,
+  applyQuoteToStock,
+} from './services/marketApi';
 import type { MarketIndex, MarketStock, NavSection } from './types/financial';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
@@ -100,11 +106,13 @@ const TerminalApp: React.FC = () => {
     }
   }, [isDark]);
 
-  // Live Market Data State (seeded with marketDashboardData.ts, enriched via Yahoo Finance)
+  // Live Market Data State
   const [indices, setIndices] = useState<MarketIndex[]>(INITIAL_INDICES);
   const [stocks, setStocks] = useState<MarketStock[]>(INITIAL_STOCKS);
   const [isLive, setIsLive] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [dataStatus, setDataStatus] = useState<'syncing' | 'live' | 'delayed'>('syncing');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   // Modals / Drawers
   const [selectedStock, setSelectedStock] = useState<MarketStock | null>(null);
@@ -120,34 +128,55 @@ const TerminalApp: React.FC = () => {
 
   const istStatus = useMemo(() => getIstMarketStatus(now), [now]);
 
-  // Live Yahoo Finance sync for active region indices & top stocks (with graceful fallback)
-  const syncLiveYahooMarket = useCallback(
-    async (targetRegion: 'india' | 'us') => {
-      setIsRefreshing(true);
-      try {
-        const targetIndices = INITIAL_INDICES.filter((i) => i.region === targetRegion);
-        const updatedIndices = await Promise.all(targetIndices.map((idx) => fetchLiveIndexUpdate(idx)));
+  // Batch sync live market quotes via Vercel `/api/market` (preserving last valid live quotes on error)
+  const syncLiveYahooMarket = useCallback(async (targetRegion: 'india' | 'us') => {
+    setIsRefreshing(true);
+    try {
+      const regionIndexIds = INITIAL_INDICES.filter((i) => i.region === targetRegion).map(
+        (i) => i.id
+      );
+      const indexYahooSyms = regionIndexIds
+        .map((id) => INDEX_YAHOO_SYMBOLS[id])
+        .filter(Boolean);
 
-        setIndices((prev) =>
-          prev.map((item) => updatedIndices.find((u) => u.id === item.id) || item)
-        );
+      const regionStockTargets = INITIAL_STOCKS.filter((s) => s.region === targetRegion);
+      const stockYahooSyms = regionStockTargets.map((s) =>
+        mapTickerSymbol(s.symbol, s.region)
+      );
 
-        // Sync top 20 heavyweights for the active region in small batches
-        const regionTargets = INITIAL_STOCKS.filter((s) => s.region === targetRegion).slice(0, 20);
-        const batchSize = 5;
-        for (let i = 0; i < regionTargets.length; i += batchSize) {
-          const batch = regionTargets.slice(i, i + batchSize);
-          const updatedBatch = await Promise.all(batch.map((st) => fetchLiveStockUpdate(st)));
-          setStocks((prev) =>
-            prev.map((item) => updatedBatch.find((u) => u.id === item.id) || item)
-          );
-        }
-      } finally {
-        setIsRefreshing(false);
+      const allSymbols = [...indexYahooSyms, ...stockYahooSyms];
+      const batchResult = await fetchLiveBatchQuotes(allSymbols);
+
+      if (Object.keys(batchResult.quotes).length === 0) {
+        setDataStatus('delayed');
+        return;
       }
-    },
-    []
-  );
+
+      setIndices((prev) =>
+        prev.map((idx) => {
+          const ySym = INDEX_YAHOO_SYMBOLS[idx.id];
+          const quote = ySym ? batchResult.quotes[ySym] : undefined;
+          return quote ? applyQuoteToIndex(idx, quote) : idx;
+        })
+      );
+
+      setStocks((prev) =>
+        prev.map((st) => {
+          const ySym = mapTickerSymbol(st.symbol, st.region);
+          const quote = batchResult.quotes[ySym];
+          return quote ? applyQuoteToStock(st, quote) : st;
+        })
+      );
+
+      setDataStatus('live');
+      setLastSyncedAt(batchResult.fetchedAt);
+    } catch {
+      // Never overwrite existing live quotes with static mock data on failure
+      setDataStatus('delayed');
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, []);
 
   // Sync live market quotes on initial mount and whenever region switches (if Live is active)
   useEffect(() => {
@@ -158,17 +187,17 @@ const TerminalApp: React.FC = () => {
     return () => clearTimeout(timer);
   }, [region, isLive, syncLiveYahooMarket]);
 
-  // Periodic gentle tick refresh while Live is enabled
+  // Periodic refresh every 35s while Live is enabled (aligned with Vercel 30s s-maxage cache)
   useEffect(() => {
     if (!isLive) return;
     const interval = setInterval(() => {
-      syncLiveYahooMarket(region);
-    }, 60000);
+      void syncLiveYahooMarket(region);
+    }, 35000);
     return () => clearInterval(interval);
   }, [isLive, region, syncLiveYahooMarket]);
 
   const handleManualRefresh = () => {
-    syncLiveYahooMarket(region);
+    void syncLiveYahooMarket(region);
   };
 
   // Filtered data for active region
@@ -266,6 +295,8 @@ const TerminalApp: React.FC = () => {
           isRefreshing={isRefreshing}
           isLive={isLive}
           onToggleLive={() => setIsLive((l) => !l)}
+          dataStatus={dataStatus}
+          lastSyncedAt={lastSyncedAt}
           compareCount={compareList.length}
           onOpenCompare={() => setIsCompareOpen(true)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
@@ -276,6 +307,23 @@ const TerminalApp: React.FC = () => {
             compareList.length > 0 ? 'pb-28' : ''
           }`}
         >
+          {/* Subtle Mobile/Inline Data Delayed Banner if live endpoint is unreachable */}
+          {dataStatus === 'delayed' && (
+            <div className="mb-3 px-3.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-600 dark:text-amber-300 text-xs flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {lastSyncedAt
+                  ? `Showing last live quotes synced at ${new Date(lastSyncedAt).toLocaleTimeString()} — latest refresh delayed.`
+                  : 'Live market feed delayed — showing baseline snapshot until connection succeeds.'}
+              </span>
+              <button
+                onClick={handleManualRefresh}
+                className="font-semibold underline hover:no-underline cursor-pointer"
+              >
+                Retry now
+              </button>
+            </div>
+          )}
+
           {activeSection === 'dashboard' && (
             <div className="space-y-4 animate-fade-in">
               {/* Row 1: 6 Sparkline KPI Cards */}
