@@ -1,21 +1,33 @@
 import React, { useMemo, useState } from 'react';
 import type { MarketNewsItem, MarketStock } from '../../types/financial';
-import { Newspaper, Clock } from 'lucide-react';
+import { Newspaper, Clock, ExternalLink } from 'lucide-react';
 
 interface NewsViewProps {
   news: MarketNewsItem[];
   stocks: MarketStock[];
+  region: 'india' | 'us';
   onSelectStock: (stock: MarketStock) => void;
 }
 
-export const NewsView: React.FC<NewsViewProps> = ({ news, stocks, onSelectStock }) => {
+export const NewsView: React.FC<NewsViewProps> = ({
+  news,
+  stocks,
+  region,
+  onSelectStock,
+}) => {
   const [category, setCategory] = useState<string>('All');
-  const categories = ['All', 'Markets', 'Banking', 'IT', 'Economy', 'Global'];
+
+  const categories = useMemo(() => {
+    const present = new Set(news.map((n) => n.category));
+    return ['All', ...Array.from(present)];
+  }, [news]);
+
+  const activeCategory = categories.includes(category) ? category : 'All';
 
   const filtered = useMemo(() => {
-    if (category === 'All') return news;
-    return news.filter((n) => n.category === category);
-  }, [news, category]);
+    if (activeCategory === 'All') return news;
+    return news.filter((n) => n.category === activeCategory);
+  }, [news, activeCategory]);
 
   const handleSymbolClick = (sym: string) => {
     const found = stocks.find((s) => s.symbol === sym);
@@ -26,9 +38,13 @@ export const NewsView: React.FC<NewsViewProps> = ({ news, stocks, onSelectStock 
     <div className="space-y-5 animate-fade-in">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-slate-900 dark:text-white">Market News & Briefs</h1>
+          <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+            {region === 'india' ? 'India Market News & Briefs' : 'US Market News & Briefs'}
+          </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Real-time market headlines, FII/DII flows, and sector catalysts.
+            {region === 'india'
+              ? 'Headlines, FII/DII flows, and NSE/BSE sector catalysts.'
+              : 'Wall Street headlines, Fed macro signals, and S&P 500 / Nasdaq catalysts.'}
           </p>
         </div>
 
@@ -38,7 +54,7 @@ export const NewsView: React.FC<NewsViewProps> = ({ news, stocks, onSelectStock 
               key={cat}
               onClick={() => setCategory(cat)}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-                category === cat
+                activeCategory === cat
                   ? 'bg-blue-600 border-blue-600 text-white'
                   : 'bg-white dark:bg-[#0d1422] border-slate-200 dark:border-[#1b2538] text-slate-600 dark:text-slate-300'
               }`}
@@ -67,17 +83,33 @@ export const NewsView: React.FC<NewsViewProps> = ({ news, stocks, onSelectStock 
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                     <Newspaper className="h-3.5 w-3.5 text-blue-500" />
-                    <span className="font-semibold text-slate-700 dark:text-slate-300">{item.source}</span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      {item.source}
+                    </span>
                     <span>•</span>
                     <span>{item.category}</span>
                   </div>
-                  <span className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded border ${sentimentStyle}`}>
+                  <span
+                    className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded border ${sentimentStyle}`}
+                  >
                     {item.sentiment}
                   </span>
                 </div>
 
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
-                  {item.title}
+                  {item.url ? (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:text-blue-500 transition inline-flex items-start gap-1.5"
+                    >
+                      <span>{item.title}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0 mt-0.5 opacity-70" />
+                    </a>
+                  ) : (
+                    item.title
+                  )}
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-400 mt-2 leading-relaxed">
                   {item.summary}

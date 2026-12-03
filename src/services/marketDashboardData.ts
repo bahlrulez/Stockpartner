@@ -1878,6 +1878,7 @@ export const US_SECTOR_BREADTH_DATA: SectorBreadthItem[] = [
 export const MARKET_NEWS_DATA: MarketNewsItem[] = [
   {
     id: 'news-1',
+    region: 'india',
     time: '10:15 AM',
     relativeTime: '2 min ago',
     title: 'Banking stocks extend morning gains on strong buying',
@@ -1890,6 +1891,7 @@ export const MARKET_NEWS_DATA: MarketNewsItem[] = [
   },
   {
     id: 'news-2',
+    region: 'india',
     time: '09:48 AM',
     relativeTime: '29 min ago',
     title: 'IT stocks under pressure as global cues turn mixed',
@@ -1902,11 +1904,12 @@ export const MARKET_NEWS_DATA: MarketNewsItem[] = [
   },
   {
     id: 'news-3',
+    region: 'india',
     time: '09:30 AM',
     relativeTime: '47 min ago',
-    title: 'Market opens higher; NIFTY above 24,700',
+    title: 'Market opens higher; NIFTY consolidates near highs',
     summary:
-      'Benchmark indices opened gap-up with NIFTY 50 reclaiming 24,750 and SENSEX crossing 81,150 supported by broad participation across energy and financials.',
+      'Benchmark indices traded firm with broad participation across energy, infrastructure, and private sector banking counters.',
     category: 'Markets',
     sentiment: 'bullish',
     source: 'NSE Pulse',
@@ -1914,6 +1917,7 @@ export const MARKET_NEWS_DATA: MarketNewsItem[] = [
   },
   {
     id: 'news-4',
+    region: 'india',
     time: 'Yesterday',
     relativeTime: '1 day ago',
     title: 'FII inflows continue for third consecutive session',
@@ -1926,6 +1930,7 @@ export const MARKET_NEWS_DATA: MarketNewsItem[] = [
   },
   {
     id: 'news-5',
+    region: 'india',
     time: 'Yesterday',
     relativeTime: '1 day ago',
     title: 'FMCG & Consumer names rebound on rural recovery outlook',
@@ -1938,21 +1943,91 @@ export const MARKET_NEWS_DATA: MarketNewsItem[] = [
   },
   {
     id: 'news-6',
+    region: 'india',
     time: '2 days ago',
     relativeTime: '2 days ago',
-    title: 'US semiconductor rally lifts global tech sentiment',
+    title: 'Global semiconductor rally lifts domestic EMS and tech sentiment',
     summary:
-      'NVIDIA and Broadcom extended gains after hyperscaler AI capex guidance surprised to the upside, keeping NASDAQ 100 near record highs.',
+      'Asian equities tracked US tech gains higher after hyperscaler AI capex guidance surprised to the upside.',
     category: 'Global',
     sentiment: 'bullish',
     source: 'Global Desk',
-    relatedSymbols: ['NVDA', 'AVGO', 'MSFT'],
+    relatedSymbols: ['TCS', 'INFY', 'BEL'],
+  },
+];
+
+export const US_MARKET_NEWS_DATA: MarketNewsItem[] = [
+  {
+    id: 'us-news-1',
+    region: 'us',
+    time: '09:45 AM',
+    relativeTime: '12 min ago',
+    title: 'S&P 500 and Nasdaq futures edge cautiously ahead of Fed remarks',
+    summary:
+      'Wall Street benchmarks traded near record territory as investors weighed Treasury yield movements and upcoming Federal Reserve commentary on rate policy.',
+    category: 'Markets',
+    sentiment: 'neutral',
+    source: 'US Markets Desk',
+    relatedSymbols: ['AAPL', 'MSFT', 'JPM'],
+  },
+  {
+    id: 'us-news-2',
+    region: 'us',
+    time: '09:15 AM',
+    relativeTime: '42 min ago',
+    title: 'AI semiconductor leaders extend gains on data-center demand',
+    summary:
+      'NVIDIA and Broadcom drew institutional buying following resilient hyperscaler cloud capex projections for next-generation AI clusters.',
+    category: 'Tech',
+    sentiment: 'bullish',
+    source: 'Silicon Street',
+    relatedSymbols: ['NVDA', 'AVGO', 'AMD'],
+  },
+  {
+    id: 'us-news-3',
+    region: 'us',
+    time: '08:30 AM',
+    relativeTime: '1 hr ago',
+    title: 'US weekly jobless claims signal steady labor market resilience',
+    summary:
+      'Initial jobless claims came in slightly below consensus expectations, supporting soft-landing positioning across industrials and financials.',
+    category: 'Economy',
+    sentiment: 'bullish',
+    source: 'Macro Wire',
+    relatedSymbols: ['JPM', 'V', 'WMT'],
+  },
+  {
+    id: 'us-news-4',
+    region: 'us',
+    time: 'Yesterday',
+    relativeTime: '1 day ago',
+    title: 'Cloud & enterprise software titans lead Dow and Nasdaq breadth',
+    summary:
+      'Microsoft and Oracle gained momentum on accelerating enterprise AI adoption and expanding cloud backlog commitments.',
+    category: 'Tech',
+    sentiment: 'bullish',
+    source: 'Wall Street Brief',
+    relatedSymbols: ['MSFT', 'ORCL', 'AMZN'],
+  },
+  {
+    id: 'us-news-5',
+    region: 'us',
+    time: 'Yesterday',
+    relativeTime: '1 day ago',
+    title: 'Consumer retail giants Walmart and Costco hold steady on traffic growth',
+    summary:
+      'Defensive consumer leaders outperformed broader staples as membership renewals and grocery market share gains offset discretionary caution.',
+    category: 'Markets',
+    sentiment: 'bullish',
+    source: 'Retail Pulse',
+    relatedSymbols: ['WMT', 'COST', 'PG'],
   },
 ];
 
 export const MARKET_INSIGHTS_DATA: MarketInsightItem[] = [
   {
     id: 'ins-1',
+    region: 'india',
     title: 'Strong Institutional Breadth in Financials',
     category: 'Sector Rotation',
     sentiment: 'bullish',
@@ -1964,6 +2039,7 @@ export const MARKET_INSIGHTS_DATA: MarketInsightItem[] = [
   },
   {
     id: 'ins-2',
+    region: 'india',
     title: 'Large-Cap IT Experiencing Short-Term Consolidation',
     category: 'Risk Signal',
     sentiment: 'bearish',
@@ -1975,17 +2051,19 @@ export const MARKET_INSIGHTS_DATA: MarketInsightItem[] = [
   },
   {
     id: 'ins-3',
+    region: 'india',
     title: 'High-Momentum Leaders Outperforming Benchmark',
     category: 'Momentum',
     sentiment: 'bullish',
     summary:
-      'Reliance, Bajaj Finance, and Trent are leading intraday momentum on above-average institutional volume, pulling NIFTY 50 above 24,750.',
+      'Reliance, Bajaj Finance, and Trent are leading momentum on above-average institutional volume across NIFTY 50 heavyweights.',
     metricLabel: 'Top Mover Gain',
     metricValue: '+1.63%',
     symbols: ['BAJFINANCE', 'RELIANCE', 'TRENT'],
   },
   {
     id: 'ins-4',
+    region: 'india',
     title: 'Attractive Value Pockets in PSU & Large Banks',
     category: 'Valuation',
     sentiment: 'neutral',
@@ -1994,6 +2072,45 @@ export const MARKET_INSIGHTS_DATA: MarketInsightItem[] = [
     metricLabel: 'Avg Sector P/E',
     metricValue: '14.6x',
     symbols: ['SBIN', 'ONGC', 'COALINDIA', 'AXISBANK'],
+  },
+];
+
+export const US_MARKET_INSIGHTS_DATA: MarketInsightItem[] = [
+  {
+    id: 'us-ins-1',
+    region: 'us',
+    title: 'Semiconductors & AI Compute Driving Nasdaq Leadership',
+    category: 'Sector Rotation',
+    sentiment: 'bullish',
+    summary:
+      'US Semiconductor and Cloud AI mega-caps continue to command institutional inflows backed by strong hyperscaler capital expenditure.',
+    metricLabel: 'Sector Advance Ratio',
+    metricValue: '74% Bullish',
+    symbols: ['NVDA', 'AVGO', 'MSFT', 'ORCL'],
+  },
+  {
+    id: 'us-ins-2',
+    region: 'us',
+    title: 'Mega-Cap Financials & Payments Show Steady Valuation Support',
+    category: 'Valuation',
+    sentiment: 'bullish',
+    summary:
+      'JPMorgan, Visa, and Mastercard balance growth and reasonable forward multiples amid resilient US consumer spending.',
+    metricLabel: 'Financials P/E',
+    metricValue: '13x – 36x',
+    symbols: ['JPM', 'V', 'MA'],
+  },
+  {
+    id: 'us-ins-3',
+    region: 'us',
+    title: 'High-Beta EV & Hardware Seeing Elevated Volatility',
+    category: 'Risk Signal',
+    sentiment: 'neutral',
+    summary:
+      'High-multiple growth names remain sensitive to Treasury yield swings, making diversified ETFs or low-beta staples useful portfolio stabilizers.',
+    metricLabel: 'Beta Spread',
+    metricValue: 'High',
+    symbols: ['TSLA', 'AMD', 'WMT', 'COST'],
   },
 ];
 

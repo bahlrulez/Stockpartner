@@ -7,16 +7,19 @@ import {
   SECTOR_BREADTH_DATA,
   US_SECTOR_BREADTH_DATA,
   MARKET_NEWS_DATA,
+  US_MARKET_NEWS_DATA,
   MARKET_INSIGHTS_DATA,
+  US_MARKET_INSIGHTS_DATA,
 } from './services/marketDashboardData';
 import {
   INDEX_YAHOO_SYMBOLS,
   mapTickerSymbol,
   fetchLiveBatchQuotes,
+  fetchLiveMarketNews,
   applyQuoteToIndex,
   applyQuoteToStock,
 } from './services/marketApi';
-import type { MarketIndex, MarketStock, NavSection } from './types/financial';
+import type { MarketIndex, MarketNewsItem, MarketStock, NavSection } from './types/financial';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { KpiStrip } from './components/dashboard/KpiStrip';
@@ -38,14 +41,20 @@ import { InsightsView } from './components/views/InsightsView';
 import { WatchlistView } from './components/views/WatchlistView';
 import './App.css';
 
-// Compute IST Market Status (9:15 AM - 3:30 PM IST, Mon-Fri) and live IST formatted label
-const getIstMarketStatus = (date: Date): { isMarketOpen: boolean; label: string } => {
+// Compute region-aware Market Status:
+// - India ('india'): Asia/Kolkata (9:15 AM - 3:30 PM IST, Mon-Fri)
+// - US ('us'): America/New_York (9:30 AM - 4:00 PM ET, Mon-Fri)
+const getRegionMarketStatus = (
+  date: Date,
+  region: 'india' | 'us'
+): { isMarketOpen: boolean; label: string } => {
+  const isIndia = region === 'india';
+  const timeZone = isIndia ? 'Asia/Kolkata' : 'America/New_York';
+  const tzSuffix = isIndia ? 'IST' : 'ET';
+
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Kolkata',
+    timeZone,
     weekday: 'short',
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
@@ -58,10 +67,13 @@ const getIstMarketStatus = (date: Date): { isMarketOpen: boolean; label: string 
 
   const isWeekday = weekday !== 'Sat' && weekday !== 'Sun';
   const totalMinutes = hour24 * 60 + minute;
-  const isMarketOpen = isWeekday && totalMinutes >= 9 * 60 + 15 && totalMinutes <= 15 * 60 + 30;
 
-  const formattedTime = new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
+  const openMinutes = isIndia ? 9 * 60 + 15 : 9 * 60 + 30;
+  const closeMinutes = isIndia ? 15 * 60 + 30 : 16 * 60;
+  const isMarketOpen = isWeekday && totalMinutes >= openMinutes && totalMinutes <= closeMinutes;
+
+  const formattedTime = new Intl.DateTimeFormat('en-GB', {
+    timeZone,
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -72,7 +84,7 @@ const getIstMarketStatus = (date: Date): { isMarketOpen: boolean; label: string 
 
   return {
     isMarketOpen,
-    label: `${formattedTime} IST`,
+    label: `${formattedTime} ${tzSuffix}`,
   };
 };
 
@@ -109,6 +121,13 @@ const TerminalApp: React.FC = () => {
   // Live Market Data State
   const [indices, setIndices] = useState<MarketIndex[]>(INITIAL_INDICES);
   const [stocks, setStocks] = useState<MarketStock[]>(INITIAL_STOCKS);
+  const [newsByRegion, setNewsByRegion] = useState<{
+    india: MarketNewsItem[];
+    us: MarketNewsItem[];
+  }>({
+    india: MARKET_NEWS_DATA,
+    us: US_MARKET_NEWS_DATA,
+  });
   const [isLive, setIsLive] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [dataStatus, setDataStatus] = useState<'syncing' | 'live' | 'delayed'>('syncing');
@@ -119,16 +138,16 @@ const TerminalApp: React.FC = () => {
   const [selectedSectorForView, setSelectedSectorForView] = useState<string | null>(null);
   const [isCompareOpen, setIsCompareOpen] = useState(false);
 
-  // Live IST Clock & NSE Market Status (9:15 AM - 3:30 PM IST, Mon-Fri)
+  // Live Region-Aware Clock & Market Status (IST for India, ET for US)
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 15000);
     return () => clearInterval(timer);
   }, []);
 
-  const istStatus = useMemo(() => getIstMarketStatus(now), [now]);
+  const marketStatus = useMemo(() => getRegionMarketStatus(now, region), [now, region]);
 
-  // Batch sync live market quotes via Vercel `/api/market` (preserving last valid live quotes on error)
+  // Batch sync live market quotes & news via Vercel `/api/market`
   const syncLiveYahooMarket = useCallback(async (targetRegion: 'india' | 'us') => {
     setIsRefreshing(true);
     try {
@@ -145,7 +164,17 @@ const TerminalApp: React.FC = () => {
       );
 
       const allSymbols = [...indexYahooSyms, ...stockYahooSyms];
-      const batchResult = await fetchLiveBatchQuotes(allSymbols);
+      const [batchResult, liveNews] = await Promise.all([
+        fetchLiveBatchQuotes(allSymbols),
+        fetchLiveMarketNews(targetRegion).catch(() => null),
+      ]);
+
+      if (liveNews && liveNews.length > 0) {
+        setNewsByRegion((prev) => ({
+          ...prev,
+          [targetRegion]: liveNews,
+        }));
+      }
 
       if (Object.keys(batchResult.quotes).length === 0) {
         setDataStatus('delayed');
@@ -216,6 +245,12 @@ const TerminalApp: React.FC = () => {
     [region]
   );
 
+  const regionNews = newsByRegion[region];
+  const regionInsights = useMemo(
+    () => (region === 'india' ? MARKET_INSIGHTS_DATA : US_MARKET_INSIGHTS_DATA),
+    [region]
+  );
+
   const topGainers = useMemo(
     () =>
       [...regionStocks]
@@ -272,10 +307,10 @@ const TerminalApp: React.FC = () => {
         onSelectSection={setActiveSection}
         watchlistCount={watchlistIds.length}
         isLive={isLive}
-        isMarketOpen={istStatus.isMarketOpen}
+        isMarketOpen={marketStatus.isMarketOpen}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        currentTimeLabel={istStatus.label}
+        currentTimeLabel={marketStatus.label}
       />
 
       {/* Main Column */}
@@ -392,7 +427,7 @@ const TerminalApp: React.FC = () => {
                 </div>
                 <div className="lg:col-span-3 xl:col-span-4">
                   <MarketNewsCard
-                    news={MARKET_NEWS_DATA}
+                    news={regionNews}
                     onViewAll={() => setActiveSection('news')}
                     onSelectNews={() => setActiveSection('news')}
                   />
@@ -477,15 +512,16 @@ const TerminalApp: React.FC = () => {
 
           {activeSection === 'news' && (
             <NewsView
-              news={MARKET_NEWS_DATA}
+              news={regionNews}
               stocks={stocks}
+              region={region}
               onSelectStock={setSelectedStock}
             />
           )}
 
           {activeSection === 'insights' && (
             <InsightsView
-              insights={MARKET_INSIGHTS_DATA}
+              insights={regionInsights}
               stocks={stocks}
               advancingPercent={advancingPercent}
               onSelectStock={setSelectedStock}

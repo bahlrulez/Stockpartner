@@ -1,4 +1,4 @@
-import type { FinancialAsset, RiskLevel, AssetType, MarketIndex, MarketStock } from '../types/financial';
+import type { FinancialAsset, RiskLevel, AssetType, MarketIndex, MarketStock, MarketNewsItem } from '../types/financial';
 
 // Map user-friendly ticker suffix to Yahoo Finance symbols
 export const mapTickerSymbol = (ticker: string, region: 'india' | 'us'): string => {
@@ -591,6 +591,34 @@ export const fetchLiveStockSeries = async (
       positive: data[data.length - 1] >= data[0],
     };
   } catch {
+    return null;
+  }
+};
+
+// Fetch region-aware live market news via `/api/market?news=IN|US`
+export const fetchLiveMarketNews = async (
+  region: 'india' | 'us'
+): Promise<MarketNewsItem[] | null> => {
+  const param = region === 'us' ? 'US' : 'IN';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6500);
+
+  try {
+    const resp = await fetch(`/api/market?news=${param}`, { signal: controller.signal });
+    clearTimeout(timer);
+
+    const contentType = resp.headers.get('content-type') || '';
+    if (!resp.ok || !contentType.includes('application/json')) {
+      return null;
+    }
+
+    const data = (await resp.json()) as { news?: MarketNewsItem[] };
+    if (Array.isArray(data.news) && data.news.length > 0) {
+      return data.news;
+    }
+    return null;
+  } catch {
+    clearTimeout(timer);
     return null;
   }
 };

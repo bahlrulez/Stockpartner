@@ -102,18 +102,21 @@ export interface SectorBreadthItem {
 
 export interface MarketNewsItem {
   id: string;
+  region: 'india' | 'us';
   time: string;
   relativeTime: string;
   title: string;
   summary: string;
-  category: 'Markets' | 'Banking' | 'IT' | 'Global' | 'Pharma' | 'Auto' | 'Economy';
+  category: 'Markets' | 'Banking' | 'IT' | 'Tech' | 'Global' | 'Pharma' | 'Auto' | 'Economy';
   sentiment: 'bullish' | 'bearish' | 'neutral';
   source: string;
   relatedSymbols: string[];
+  url?: string;
 }
 
 export interface MarketInsightItem {
   id: string;
+  region?: 'india' | 'us';
   title: string;
   category: 'Momentum' | 'Sector Rotation' | 'Valuation' | 'Risk Signal';
   sentiment: 'bullish' | 'bearish' | 'neutral';
