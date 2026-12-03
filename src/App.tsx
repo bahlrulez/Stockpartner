@@ -1,0 +1,484 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { ComparisonProvider, useComparison } from './context/ComparisonContext';
+import { WatchlistProvider, useWatchlist } from './context/WatchlistContext';
+import {
+  INITIAL_INDICES,
+  INITIAL_STOCKS,
+  SECTOR_BREADTH_DATA,
+  US_SECTOR_BREADTH_DATA,
+  MARKET_NEWS_DATA,
+  MARKET_INSIGHTS_DATA,
+} from './services/marketDashboardData';
+import { fetchLiveIndexUpdate, fetchLiveStockUpdate } from './services/marketApi';
+import type { MarketIndex, MarketStock, NavSection } from './types/financial';
+import { Sidebar } from './components/layout/Sidebar';
+import { TopBar } from './components/layout/TopBar';
+import { KpiStrip } from './components/dashboard/KpiStrip';
+import { MarketHeatmap } from './components/dashboard/MarketHeatmap';
+import { MoversTable } from './components/dashboard/MoversTable';
+import { SectorBreadthCard } from './components/dashboard/SectorBreadthCard';
+import { IndicesCard } from './components/dashboard/IndicesCard';
+import { MarketNewsCard } from './components/dashboard/MarketNewsCard';
+import { StockDetailModal } from './components/StockDetailModal';
+import { ComparisonDrawer } from './components/ComparisonDrawer';
+import { ComparisonView } from './components/ComparisonView';
+import { MarketOverviewView } from './components/views/MarketOverviewView';
+import { MoversFullView } from './components/views/MoversFullView';
+import { SectorAnalysisView } from './components/views/SectorAnalysisView';
+import { StocksExplorerView } from './components/views/StocksExplorerView';
+import { FinancialsView } from './components/views/FinancialsView';
+import { NewsView } from './components/views/NewsView';
+import { InsightsView } from './components/views/InsightsView';
+import { WatchlistView } from './components/views/WatchlistView';
+import './App.css';
+
+// Compute IST Market Status (9:15 AM - 3:30 PM IST, Mon-Fri) and live IST formatted label
+const getIstMarketStatus = (date: Date): { isMarketOpen: boolean; label: string } => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    weekday: 'short',
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+  const weekday = get('weekday');
+  const hour24 = Number(get('hour'));
+  const minute = Number(get('minute'));
+
+  const isWeekday = weekday !== 'Sat' && weekday !== 'Sun';
+  const totalMinutes = hour24 * 60 + minute;
+  const isMarketOpen = isWeekday && totalMinutes >= 9 * 60 + 15 && totalMinutes <= 15 * 60 + 30;
+
+  const formattedTime = new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(date);
+
+  return {
+    isMarketOpen,
+    label: `${formattedTime} IST`,
+  };
+};
+
+const TerminalApp: React.FC = () => {
+  const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [region, setRegion] = useState<'india' | 'us'>('india');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Theme state (default dark to match institutional terminal design)
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('stockpartner_theme');
+      return saved ? saved === 'dark' : true;
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem('stockpartner_theme', isDark ? 'dark' : 'light');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [isDark]);
+
+  // Live Market Data State (seeded with marketDashboardData.ts, enriched via Yahoo Finance)
+  const [indices, setIndices] = useState<MarketIndex[]>(INITIAL_INDICES);
+  const [stocks, setStocks] = useState<MarketStock[]>(INITIAL_STOCKS);
+  const [isLive, setIsLive] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  // Modals / Drawers
+  const [selectedStock, setSelectedStock] = useState<MarketStock | null>(null);
+  const [selectedSectorForView, setSelectedSectorForView] = useState<string | null>(null);
+  const [isCompareOpen, setIsCompareOpen] = useState(false);
+
+  // Live IST Clock & NSE Market Status (9:15 AM - 3:30 PM IST, Mon-Fri)
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const istStatus = useMemo(() => getIstMarketStatus(now), [now]);
+
+  // Live Yahoo Finance sync for active region indices & top stocks (with graceful fallback)
+  const syncLiveYahooMarket = useCallback(
+    async (targetRegion: 'india' | 'us') => {
+      setIsRefreshing(true);
+      try {
+        const targetIndices = INITIAL_INDICES.filter((i) => i.region === targetRegion);
+        const updatedIndices = await Promise.all(targetIndices.map((idx) => fetchLiveIndexUpdate(idx)));
+
+        setIndices((prev) =>
+          prev.map((item) => updatedIndices.find((u) => u.id === item.id) || item)
+        );
+
+        // Sync top 20 heavyweights for the active region in small batches
+        const regionTargets = INITIAL_STOCKS.filter((s) => s.region === targetRegion).slice(0, 20);
+        const batchSize = 5;
+        for (let i = 0; i < regionTargets.length; i += batchSize) {
+          const batch = regionTargets.slice(i, i + batchSize);
+          const updatedBatch = await Promise.all(batch.map((st) => fetchLiveStockUpdate(st)));
+          setStocks((prev) =>
+            prev.map((item) => updatedBatch.find((u) => u.id === item.id) || item)
+          );
+        }
+      } finally {
+        setIsRefreshing(false);
+      }
+    },
+    []
+  );
+
+  // Sync live market quotes on initial mount and whenever region switches (if Live is active)
+  useEffect(() => {
+    if (!isLive) return;
+    const timer = setTimeout(() => {
+      void syncLiveYahooMarket(region);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [region, isLive, syncLiveYahooMarket]);
+
+  // Periodic gentle tick refresh while Live is enabled
+  useEffect(() => {
+    if (!isLive) return;
+    const interval = setInterval(() => {
+      syncLiveYahooMarket(region);
+    }, 60000);
+    return () => clearInterval(interval);
+  }, [isLive, region, syncLiveYahooMarket]);
+
+  const handleManualRefresh = () => {
+    syncLiveYahooMarket(region);
+  };
+
+  // Filtered data for active region
+  const regionStocks = useMemo(
+    () => stocks.filter((s) => s.region === region),
+    [stocks, region]
+  );
+
+  const regionIndices = useMemo(
+    () => indices.filter((i) => i.region === region),
+    [indices, region]
+  );
+
+  const regionSectors = useMemo(
+    () => (region === 'india' ? SECTOR_BREADTH_DATA : US_SECTOR_BREADTH_DATA),
+    [region]
+  );
+
+  const topGainers = useMemo(
+    () =>
+      [...regionStocks]
+        .filter((s) => s.percentChange >= 0)
+        .sort((a, b) => b.percentChange - a.percentChange),
+    [regionStocks]
+  );
+
+  const topLosers = useMemo(
+    () =>
+      [...regionStocks]
+        .filter((s) => s.percentChange < 0)
+        .sort((a, b) => a.percentChange - b.percentChange),
+    [regionStocks]
+  );
+
+  // Market-wide Advances / Declines scaled from live constituent breadth
+  const { advances, declines, advancingPercent } = useMemo(() => {
+    const posCount = regionStocks.filter((s) => s.percentChange >= 0).length;
+    const total = regionStocks.length || 1;
+    const ratio = posCount / total;
+    const universeSize = region === 'india' ? 2576 : 3120;
+    const adv = Math.round(universeSize * ratio);
+    const dec = universeSize - adv;
+    const pct = Math.round(ratio * 100);
+    return { advances: adv, declines: dec, advancingPercent: pct };
+  }, [regionStocks, region]);
+
+  // Keep selectedStock synchronized with latest live updates
+  const activeModalStock = useMemo(() => {
+    if (!selectedStock) return null;
+    return stocks.find((s) => s.id === selectedStock.id) || selectedStock;
+  }, [selectedStock, stocks]);
+
+  const handleStockLiveUpdate = useCallback((updated: MarketStock) => {
+    setStocks((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+  }, []);
+
+  const handleRouteToCompare = useCallback((shouldOpenModal: boolean) => {
+    setActiveSection('stocks');
+    if (shouldOpenModal) {
+      setIsCompareOpen(true);
+    }
+  }, []);
+
+  const { watchlistIds } = useWatchlist();
+  const { compareList } = useComparison();
+
+  return (
+    <div className="min-h-screen bg-slate-100 dark:bg-[#070b13] text-slate-900 dark:text-slate-100 flex">
+      {/* Left Navigation Sidebar */}
+      <Sidebar
+        activeSection={activeSection}
+        onSelectSection={setActiveSection}
+        watchlistCount={watchlistIds.length}
+        isLive={isLive}
+        isMarketOpen={istStatus.isMarketOpen}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        currentTimeLabel={istStatus.label}
+      />
+
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        <TopBar
+          stocks={stocks}
+          indices={indices}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onSelectStock={setSelectedStock}
+          onNavigate={setActiveSection}
+          region={region}
+          onRegionChange={setRegion}
+          isDark={isDark}
+          onToggleTheme={() => setIsDark((d) => !d)}
+          onRefresh={handleManualRefresh}
+          isRefreshing={isRefreshing}
+          isLive={isLive}
+          onToggleLive={() => setIsLive((l) => !l)}
+          compareCount={compareList.length}
+          onOpenCompare={() => setIsCompareOpen(true)}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+        />
+
+        <main
+          className={`flex-1 p-4 lg:p-5 max-w-[1600px] w-full mx-auto ${
+            compareList.length > 0 ? 'pb-28' : ''
+          }`}
+        >
+          {activeSection === 'dashboard' && (
+            <div className="space-y-4 animate-fade-in">
+              {/* Row 1: 6 Sparkline KPI Cards */}
+              <KpiStrip
+                indices={indices}
+                advances={advances}
+                declines={declines}
+                region={region}
+                onSelectIndex={() => setActiveSection('market-overview')}
+              />
+
+              {/* Row 2: Market Heatmap + Top Gainers + Top Losers */}
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+                <div className="xl:col-span-6">
+                  <MarketHeatmap
+                    key={`dash-heatmap-${region}`}
+                    stocks={stocks}
+                    onSelectStock={setSelectedStock}
+                    onExpandToFull={() => setActiveSection('heatmap')}
+                    defaultIndexFilter={region === 'india' ? 'NIFTY 50' : 'US TECH'}
+                  />
+                </div>
+                <div className="xl:col-span-3">
+                  <MoversTable
+                    title="Top Gainers"
+                    tooltip="Stocks recording the highest percentage price gain in today's session."
+                    stocks={topGainers}
+                    variant="gainers"
+                    onViewAll={() => setActiveSection('top-gainers')}
+                    onSelectStock={setSelectedStock}
+                    maxRows={5}
+                  />
+                </div>
+                <div className="xl:col-span-3">
+                  <MoversTable
+                    title="Top Losers"
+                    tooltip="Stocks recording the steepest percentage decline in today's session."
+                    stocks={topLosers}
+                    variant="losers"
+                    onViewAll={() => setActiveSection('top-losers')}
+                    onSelectStock={setSelectedStock}
+                    maxRows={5}
+                  />
+                </div>
+              </div>
+
+              {/* Row 3: Sector Breadth + Indices + Market News */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                <div className="lg:col-span-5 xl:col-span-4">
+                  <SectorBreadthCard
+                    sectors={regionSectors}
+                    advancingPercent={advancingPercent}
+                    onViewAll={() => setActiveSection('sector-analysis')}
+                    onSelectSector={(secName) => {
+                      setSelectedSectorForView(secName);
+                      setActiveSection('sector-analysis');
+                    }}
+                  />
+                </div>
+                <div className="lg:col-span-4 xl:col-span-4">
+                  <IndicesCard
+                    indices={regionIndices}
+                    onViewAll={() => setActiveSection('market-overview')}
+                    onSelectIndex={() => setActiveSection('market-overview')}
+                  />
+                </div>
+                <div className="lg:col-span-3 xl:col-span-4">
+                  <MarketNewsCard
+                    news={MARKET_NEWS_DATA}
+                    onViewAll={() => setActiveSection('news')}
+                    onSelectNews={() => setActiveSection('news')}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeSection === 'market-overview' && (
+            <MarketOverviewView
+              indices={indices}
+              stocks={stocks}
+              advances={advances}
+              declines={declines}
+              region={region}
+              onSelectStock={setSelectedStock}
+            />
+          )}
+
+          {activeSection === 'heatmap' && (
+            <div className="space-y-4 animate-fade-in">
+              <div>
+                <h1 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Interactive Market Heatmap
+                </h1>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Explore all index constituents weighted by market capitalization and intraday momentum.
+                </p>
+              </div>
+              <MarketHeatmap
+                key={`full-heatmap-${region}`}
+                stocks={stocks}
+                onSelectStock={setSelectedStock}
+                onExpandToFull={() => setActiveSection('dashboard')}
+                fullMode={true}
+                defaultIndexFilter={region === 'india' ? 'NIFTY 50' : 'US TECH'}
+              />
+            </div>
+          )}
+
+          {activeSection === 'top-gainers' && (
+            <MoversFullView
+              mode="gainers"
+              stocks={regionStocks}
+              onSelectStock={setSelectedStock}
+            />
+          )}
+
+          {activeSection === 'top-losers' && (
+            <MoversFullView
+              mode="losers"
+              stocks={regionStocks}
+              onSelectStock={setSelectedStock}
+            />
+          )}
+
+          {activeSection === 'sector-analysis' && (
+            <SectorAnalysisView
+              key={`sector-${region}`}
+              sectors={regionSectors}
+              stocks={stocks}
+              onSelectStock={setSelectedStock}
+              initialSector={selectedSectorForView}
+            />
+          )}
+
+          {activeSection === 'stocks' && (
+            <StocksExplorerView
+              region={region}
+              onRegionChange={setRegion}
+              onOpenCompare={() => setIsCompareOpen(true)}
+              compareCount={compareList.length}
+            />
+          )}
+
+          {activeSection === 'financials' && (
+            <FinancialsView
+              stocks={regionStocks}
+              onSelectStock={setSelectedStock}
+            />
+          )}
+
+          {activeSection === 'news' && (
+            <NewsView
+              news={MARKET_NEWS_DATA}
+              stocks={stocks}
+              onSelectStock={setSelectedStock}
+            />
+          )}
+
+          {activeSection === 'insights' && (
+            <InsightsView
+              insights={MARKET_INSIGHTS_DATA}
+              stocks={stocks}
+              advancingPercent={advancingPercent}
+              onSelectStock={setSelectedStock}
+            />
+          )}
+
+          {activeSection === 'watchlist' && (
+            <WatchlistView
+              stocks={stocks}
+              onSelectStock={setSelectedStock}
+              onExploreMore={() => setActiveSection('stocks')}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Stock Detail Modal */}
+      <StockDetailModal
+        stock={activeModalStock}
+        onClose={() => setSelectedStock(null)}
+        onRouteToCompare={handleRouteToCompare}
+        onStockLiveUpdate={handleStockLiveUpdate}
+      />
+
+      {/* Global Side-by-Side Comparison Drawer & Modal */}
+      <ComparisonDrawer onOpenCompare={() => setIsCompareOpen(true)} />
+      {isCompareOpen && (
+        <ComparisonView onClose={() => setIsCompareOpen(false)} />
+      )}
+    </div>
+  );
+};
+
+function App() {
+  return (
+    <WatchlistProvider>
+      <ComparisonProvider>
+        <TerminalApp />
+      </ComparisonProvider>
+    </WatchlistProvider>
+  );
+}
+
+export default App;
