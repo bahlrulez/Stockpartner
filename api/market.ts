@@ -14,6 +14,7 @@ interface YahooChartMeta {
   regularMarketPrice?: number;
   chartPreviousClose?: number;
   previousClose?: number;
+  regularMarketPreviousClose?: number;
   regularMarketDayHigh?: number;
   regularMarketDayLow?: number;
   fiftyTwoWeekHigh?: number;
@@ -63,7 +64,7 @@ async function fetchYahooChartRaw(
   symbol: string,
   range: string,
   interval: string,
-  timeoutMs = 6000
+  timeoutMs = 5500
 ): Promise<YahooChartResult | null> {
   const hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
 
@@ -97,32 +98,49 @@ async function fetchYahooChartRaw(
   return null;
 }
 
-function normalizeQuote(symbol: string, result: YahooChartResult): NormalizedQuote | null {
-  const meta = result.meta;
+// Compute accurate 1-day quote using `range=5d&interval=1d` daily closes (yesterday = closes[length - 2])
+// while keeping `sparklineResult` strictly for the sparkline curve.
+function normalizeDailyQuote(
+  symbol: string,
+  dailyResult: YahooChartResult,
+  sparklineResult?: YahooChartResult | null
+): NormalizedQuote | null {
+  const meta = dailyResult.meta;
   if (!meta) return null;
 
-  const rawCloses = (result.indicators?.quote?.[0]?.close || []).filter(isFiniteNum);
-  const lastClose = rawCloses.length > 0 ? rawCloses[rawCloses.length - 1] : undefined;
+  const dailyCloses = (dailyResult.indicators?.quote?.[0]?.close || []).filter(isFiniteNum);
+  const lastDailyClose = dailyCloses.length > 0 ? dailyCloses[dailyCloses.length - 1] : undefined;
 
-  const price = isFiniteNum(meta.regularMarketPrice) ? meta.regularMarketPrice : lastClose;
+  const price = isFiniteNum(meta.regularMarketPrice) ? meta.regularMarketPrice : lastDailyClose;
   if (!isFiniteNum(price) || price <= 0) return null;
 
-  const prevCloseRaw = isFiniteNum(meta.chartPreviousClose)
-    ? meta.chartPreviousClose
-    : isFiniteNum(meta.previousClose)
-    ? meta.previousClose
-    : rawCloses.length > 1
-    ? rawCloses[0]
-    : price;
+  // Use yesterday's session close from daily bars whenever >= 2 daily closes exist;
+  // only fall back to meta fields if fewer than 2 daily closes are present.
+  let previousClose: number | undefined;
+  if (dailyCloses.length >= 2) {
+    previousClose = dailyCloses[dailyCloses.length - 2];
+  } else {
+    previousClose = isFiniteNum(meta.previousClose)
+      ? meta.previousClose
+      : isFiniteNum(meta.regularMarketPreviousClose)
+      ? meta.regularMarketPreviousClose
+      : isFiniteNum(meta.chartPreviousClose)
+      ? meta.chartPreviousClose
+      : price;
+  }
 
-  const previousClose = prevCloseRaw > 0 ? prevCloseRaw : price;
-  const change = Number((price - previousClose).toFixed(2));
-  const percentChange =
-    previousClose > 0 ? Number((((price - previousClose) / previousClose) * 100).toFixed(2)) : 0;
+  if (!isFiniteNum(previousClose) || previousClose <= 0) {
+    previousClose = price;
+  }
 
+  const change = price - previousClose;
+  const percentChange = previousClose > 0 ? (change / previousClose) * 100 : 0;
+
+  const intradayCloses = (sparklineResult?.indicators?.quote?.[0]?.close || []).filter(isFiniteNum);
+  const sparkSource = intradayCloses.length >= 4 ? intradayCloses : dailyCloses;
   const sparkline =
-    rawCloses.length >= 4
-      ? rawCloses.slice(-26).map((v) => Number(v.toFixed(2)))
+    sparkSource.length >= 2
+      ? sparkSource.slice(-26).map((v) => Number(v.toFixed(2)))
       : [Number(previousClose.toFixed(2)), Number(price.toFixed(2))];
 
   return {
@@ -131,12 +149,20 @@ function normalizeQuote(symbol: string, result: YahooChartResult): NormalizedQuo
     currency: meta.currency,
     price: Number(price.toFixed(2)),
     previousClose: Number(previousClose.toFixed(2)),
-    change: Number.isFinite(change) ? change : 0,
-    percentChange: Number.isFinite(percentChange) ? percentChange : 0,
-    dayHigh: isFiniteNum(meta.regularMarketDayHigh) ? Number(meta.regularMarketDayHigh.toFixed(2)) : undefined,
-    dayLow: isFiniteNum(meta.regularMarketDayLow) ? Number(meta.regularMarketDayLow.toFixed(2)) : undefined,
-    week52High: isFiniteNum(meta.fiftyTwoWeekHigh) ? Number(meta.fiftyTwoWeekHigh.toFixed(2)) : undefined,
-    week52Low: isFiniteNum(meta.fiftyTwoWeekLow) ? Number(meta.fiftyTwoWeekLow.toFixed(2)) : undefined,
+    change: Number.isFinite(change) ? Number(change.toFixed(2)) : 0,
+    percentChange: Number.isFinite(percentChange) ? Number(percentChange.toFixed(2)) : 0,
+    dayHigh: isFiniteNum(meta.regularMarketDayHigh)
+      ? Number(meta.regularMarketDayHigh.toFixed(2))
+      : undefined,
+    dayLow: isFiniteNum(meta.regularMarketDayLow)
+      ? Number(meta.regularMarketDayLow.toFixed(2))
+      : undefined,
+    week52High: isFiniteNum(meta.fiftyTwoWeekHigh)
+      ? Number(meta.fiftyTwoWeekHigh.toFixed(2))
+      : undefined,
+    week52Low: isFiniteNum(meta.fiftyTwoWeekLow)
+      ? Number(meta.fiftyTwoWeekLow.toFixed(2))
+      : undefined,
     volume: isFiniteNum(meta.regularMarketVolume) ? meta.regularMarketVolume : undefined,
     sparkline,
   };
@@ -181,21 +207,30 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     }
 
     const quotes: Record<string, NormalizedQuote> = {};
-    const chunkSize = 10;
+    const chunkSize = 8;
 
     for (let i = 0; i < symbolList.length; i += chunkSize) {
       const chunk = symbolList.slice(i, i + chunkSize);
       const settled = await Promise.allSettled(
         chunk.map(async (sym) => {
-          // Fetch 1d intraday; if sparse (e.g. market closed/holiday), fallback to 5d 1h
-          let result = await fetchYahooChartRaw(sym, '1d', '15m', 5500);
-          const closesCount = (result?.indicators?.quote?.[0]?.close || []).filter(isFiniteNum).length;
-          if (!result || closesCount < 2) {
-            const fallback5d = await fetchYahooChartRaw(sym, '5d', '1h', 5500);
-            if (fallback5d) result = fallback5d;
+          // Fetch 5d/1d for accurate 1-day previousClose AND 1d/5m (or 5d/1h) strictly for sparkline
+          const [dailyResult, intradayResult] = await Promise.all([
+            fetchYahooChartRaw(sym, '5d', '1d', 5500),
+            fetchYahooChartRaw(sym, '1d', '5m', 5000),
+          ]);
+
+          if (!dailyResult) return null;
+
+          let sparkResult = intradayResult;
+          const intradayCount = (sparkResult?.indicators?.quote?.[0]?.close || []).filter(
+            isFiniteNum
+          ).length;
+          if (!sparkResult || intradayCount < 4) {
+            const hourly5d = await fetchYahooChartRaw(sym, '5d', '1h', 4500);
+            if (hourly5d) sparkResult = hourly5d;
           }
-          if (!result) return null;
-          return normalizeQuote(sym, result);
+
+          return normalizeDailyQuote(sym, dailyResult, sparkResult);
         })
       );
 
@@ -226,18 +261,25 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
 
   // Mode 2: Single Symbol Historical Chart (?symbol=RELIANCE.NS&range=5y&interval=1d)
   if (singleSymbol) {
+    const sym = singleSymbol.trim();
     const range = getQueryParam(req.query, 'range') || '1d';
     const interval = getQueryParam(req.query, 'interval') || '15m';
 
-    const result = await fetchYahooChartRaw(singleSymbol.trim(), range, interval, 7000);
-    if (!result || !result.meta) {
-      res.status(502).json({ error: `Failed to fetch chart data for ${singleSymbol}.` });
+    const [chartResult, dailyResult] = await Promise.all([
+      fetchYahooChartRaw(sym, range, interval, 7000),
+      range === '5d' && interval === '1d'
+        ? Promise.resolve(null)
+        : fetchYahooChartRaw(sym, '5d', '1d', 5000),
+    ]);
+
+    if (!chartResult || !chartResult.meta) {
+      res.status(502).json({ error: `Failed to fetch chart data for ${sym}.` });
       return;
     }
 
-    const quote = normalizeQuote(singleSymbol.trim(), result);
-    const timestamps = result.timestamp || [];
-    const closes = result.indicators?.quote?.[0]?.close || [];
+    const quote = normalizeDailyQuote(sym, dailyResult || chartResult, chartResult);
+    const timestamps = chartResult.timestamp || [];
+    const closes = chartResult.indicators?.quote?.[0]?.close || [];
 
     const validTimestamps: number[] = [];
     const validCloses: number[] = [];
@@ -250,9 +292,9 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     }
 
     res.status(200).json({
-      symbol: singleSymbol.trim(),
+      symbol: sym,
       quote,
-      meta: result.meta,
+      meta: chartResult.meta,
       timestamps: validTimestamps,
       closes: validCloses,
       fetchedAt: new Date().toISOString(),
