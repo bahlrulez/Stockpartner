@@ -54,12 +54,14 @@ export interface ServerQuote {
   week52Low?: number;
   volume?: number;
   sparkline: number[];
+  source?: 'realtime' | 'delayed';
 }
 
 export interface BatchQuotesResponse {
   quotes: Record<string, ServerQuote>;
   fetchedAt: string;
   source: 'api' | 'proxy';
+  feedSource: 'realtime' | 'delayed';
 }
 
 const determineAssetType = (symbol: string): AssetType => {
@@ -276,7 +278,7 @@ export const fetchLiveBatchQuotes = async (
 ): Promise<BatchQuotesResponse> => {
   const uniqueSymbols = Array.from(new Set(yahooSymbols.filter(Boolean)));
   if (uniqueSymbols.length === 0) {
-    return { quotes: {}, fetchedAt: new Date().toISOString(), source: 'api' };
+    return { quotes: {}, fetchedAt: new Date().toISOString(), source: 'api', feedSource: 'realtime' };
   }
 
   const chunks: string[][] = [];
@@ -303,6 +305,7 @@ export const fetchLiveBatchQuotes = async (
       const data = (await resp.json()) as {
         quotes?: Record<string, ServerQuote>;
         fetchedAt?: string;
+        feedSource?: 'realtime' | 'delayed';
         error?: string;
       };
 
@@ -314,6 +317,7 @@ export const fetchLiveBatchQuotes = async (
         quotes: data.quotes,
         fetchedAt: data.fetchedAt || new Date().toISOString(),
         source: 'api',
+        feedSource: data.feedSource || 'realtime',
       };
     } catch (err) {
       clearTimeout(timer);
@@ -337,15 +341,35 @@ export const fetchLiveBatchQuotes = async (
     }
   }
 
-  if (Object.keys(mergedQuotes).length === 0) {
+  const quoteVals = Object.values(mergedQuotes);
+  if (quoteVals.length === 0) {
     throw new Error('Upstream market quote fetch failed');
   }
+
+  const realtimeCount = quoteVals.filter((q) => q.source === 'realtime').length;
+  const feedSource: 'realtime' | 'delayed' =
+    realtimeCount >= quoteVals.length - realtimeCount ? 'realtime' : 'delayed';
 
   return {
     quotes: mergedQuotes,
     fetchedAt: latestTimestamp,
     source,
+    feedSource,
   };
+};
+
+const isIndianYahooSym = (sym: string): boolean => {
+  const s = sym.toUpperCase();
+  return (
+    s === '^NSEI' ||
+    s === '^BSESN' ||
+    s === '^NSEBANK' ||
+    s === '^CNXIT' ||
+    s === '^CNXSC' ||
+    s === 'NIFTY_MIDCAP_100.NS' ||
+    s.endsWith('.NS') ||
+    s.endsWith('.BO')
+  );
 };
 
 const fetchBatchViaProxyFallback = async (
@@ -385,20 +409,35 @@ const fetchBatchViaProxyFallback = async (
           week52Low: result.meta.fiftyTwoWeekLow,
           volume: result.meta.regularMarketVolume,
           sparkline: rawCloses.length >= 4 ? rawCloses.slice(-26) : [prev, price],
+          source: isIndianYahooSym(sym) ? 'delayed' : 'realtime',
         };
       }
     })
   );
 
-  if (Object.keys(quotes).length === 0) {
+  const vals = Object.values(quotes);
+  if (vals.length === 0) {
     throw new Error('Market data unavailable locally and via proxy fallback.');
   }
+
+  const rtCount = vals.filter((q) => q.source === 'realtime').length;
 
   return {
     quotes,
     fetchedAt: new Date().toISOString(),
     source: 'proxy',
+    feedSource: rtCount >= vals.length - rtCount ? 'realtime' : 'delayed',
   };
+};
+
+// Merge incoming sparkline cleanly: if quote only carries [prev, price] (e.g. NSE snapshot),
+// preserve existing intraday shape while updating the live latest tick.
+const mergeSparkline = (existing: number[], incoming: number[], latestPrice: number): number[] => {
+  if (incoming && incoming.length >= 4) return incoming;
+  if (existing && existing.length >= 6) {
+    return [...existing.slice(1), latestPrice];
+  }
+  return incoming && incoming.length >= 2 ? incoming : existing;
 };
 
 // Apply a ServerQuote onto a MarketIndex cleanly (never writing NaN)
@@ -412,7 +451,7 @@ export const applyQuoteToIndex = (index: MarketIndex, quote: ServerQuote): Marke
     percentChange: Number.isFinite(quote.percentChange) ? quote.percentChange : index.percentChange,
     high: safeNumber(quote.dayHigh, index.high),
     low: safeNumber(quote.dayLow, index.low),
-    sparkline: quote.sparkline && quote.sparkline.length >= 2 ? quote.sparkline : index.sparkline,
+    sparkline: mergeSparkline(index.sparkline, quote.sparkline, quote.price),
   };
 };
 
@@ -437,7 +476,7 @@ export const applyQuoteToStock = (stock: MarketStock, quote: ServerQuote): Marke
     week52High: safeNumber(quote.week52High, stock.week52High),
     week52Low: safeNumber(quote.week52Low, stock.week52Low),
     volume: volumeLabel,
-    sparkline: quote.sparkline && quote.sparkline.length >= 2 ? quote.sparkline : stock.sparkline,
+    sparkline: mergeSparkline(stock.sparkline, quote.sparkline, quote.price),
   };
 };
 

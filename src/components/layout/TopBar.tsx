@@ -18,6 +18,7 @@ interface TopBarProps {
   isLive: boolean;
   onToggleLive: () => void;
   dataStatus: 'syncing' | 'live' | 'delayed';
+  feedSource: 'realtime' | 'delayed';
   lastSyncedAt: string | null;
   compareCount: number;
   onOpenCompare: () => void;
@@ -40,6 +41,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   isLive,
   onToggleLive,
   dataStatus,
+  feedSource,
   lastSyncedAt,
   compareCount,
   onOpenCompare,
@@ -267,23 +269,48 @@ export const TopBar: React.FC<TopBarProps> = ({
           <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin text-blue-500' : ''}`} />
         </button>
 
-        {/* Live Status Pill */}
-        <button
-          onClick={onToggleLive}
-          title={isLive ? 'Live auto-tick active (click to pause)' : 'Paused (click to resume live ticks)'}
-          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
-            isLive
-              ? 'bg-[#122645] border-[#1f3f72] text-blue-300 hover:bg-[#163058]'
-              : 'bg-slate-100 dark:bg-[#0d1524] border-slate-200 dark:border-[#1d293e] text-slate-500 dark:text-slate-400'
-          }`}
-        >
-          <span
-            className={`h-2 w-2 rounded-full ${
-              isLive ? 'bg-blue-400 animate-pulse' : 'bg-slate-400'
+        {/* Live Status Pill + Feed Source Indicator */}
+        <div className="flex items-center gap-1.5">
+          {isLive && dataStatus === 'live' && (
+            <span
+              title={
+                feedSource === 'realtime'
+                  ? 'Live real-time exchange feed active'
+                  : 'Indian quotes via Yahoo Finance (~15 min exchange delay)'
+              }
+              className={`hidden sm:inline-flex items-center px-2 py-1 rounded-md text-[10px] font-semibold border cursor-help ${
+                feedSource === 'realtime'
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-amber-500/10 border-amber-500/25 text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {feedSource === 'realtime' ? 'Real-time' : '15m Delayed'}
+            </span>
+          )}
+
+          <button
+            onClick={onToggleLive}
+            title={
+              isLive
+                ? `Live auto-refresh active (${
+                    feedSource === 'realtime' ? 'Real-time feed' : '15m Delayed fallback feed'
+                  } — click to pause)`
+                : 'Paused (click to resume live updates)'
+            }
+            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+              isLive
+                ? 'bg-[#122645] border-[#1f3f72] text-blue-300 hover:bg-[#163058]'
+                : 'bg-slate-100 dark:bg-[#0d1524] border-slate-200 dark:border-[#1d293e] text-slate-500 dark:text-slate-400'
             }`}
-          />
-          <span>{isLive ? 'Live' : 'Paused'}</span>
-        </button>
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                isLive ? 'bg-blue-400 animate-pulse' : 'bg-slate-400'
+              }`}
+            />
+            <span>{isLive ? 'Live' : 'Paused'}</span>
+          </button>
+        </div>
       </div>
     </header>
   );

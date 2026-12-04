@@ -131,6 +131,7 @@ const TerminalApp: React.FC = () => {
   const [isLive, setIsLive] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [dataStatus, setDataStatus] = useState<'syncing' | 'live' | 'delayed'>('syncing');
+  const [feedSource, setFeedSource] = useState<'realtime' | 'delayed'>('realtime');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   // Modals / Drawers
@@ -198,6 +199,7 @@ const TerminalApp: React.FC = () => {
       );
 
       setDataStatus('live');
+      setFeedSource(batchResult.feedSource);
       setLastSyncedAt(batchResult.fetchedAt);
     } catch {
       // Never overwrite existing live quotes with static mock data on failure
@@ -216,14 +218,15 @@ const TerminalApp: React.FC = () => {
     return () => clearTimeout(timer);
   }, [region, isLive, syncLiveYahooMarket]);
 
-  // Periodic refresh every 35s while Live is enabled (aligned with Vercel 30s s-maxage cache)
+  // Periodic refresh: 15s (15000ms) when market is open, 60s when closed
   useEffect(() => {
     if (!isLive) return;
+    const pollMs = marketStatus.isMarketOpen ? 15000 : 60000;
     const interval = setInterval(() => {
       void syncLiveYahooMarket(region);
-    }, 35000);
+    }, pollMs);
     return () => clearInterval(interval);
-  }, [isLive, region, syncLiveYahooMarket]);
+  }, [isLive, region, marketStatus.isMarketOpen, syncLiveYahooMarket]);
 
   const handleManualRefresh = () => {
     void syncLiveYahooMarket(region);
@@ -331,6 +334,7 @@ const TerminalApp: React.FC = () => {
           isLive={isLive}
           onToggleLive={() => setIsLive((l) => !l)}
           dataStatus={dataStatus}
+          feedSource={feedSource}
           lastSyncedAt={lastSyncedAt}
           compareCount={compareList.length}
           onOpenCompare={() => setIsCompareOpen(true)}
@@ -338,9 +342,8 @@ const TerminalApp: React.FC = () => {
         />
 
         <main
-          className={`flex-1 p-4 lg:p-5 max-w-[1600px] w-full mx-auto ${
-            compareList.length > 0 ? 'pb-28' : ''
-          }`}
+          className={`flex-1 p-4 lg:p-5 max-w-[1600px] w-full mx-auto ${compareList.length > 0 ? 'pb-28' : ''
+            }`}
         >
           {/* Subtle Mobile/Inline Data Delayed Banner if live endpoint is unreachable */}
           {dataStatus === 'delayed' && (

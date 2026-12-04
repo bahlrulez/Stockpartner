@@ -35,7 +35,7 @@ interface YahooChartResult {
   };
 }
 
-interface NormalizedQuote {
+export interface NormalizedQuote {
   symbol: string;
   name?: string;
   currency?: string;
@@ -49,6 +49,36 @@ interface NormalizedQuote {
   week52Low?: number;
   volume?: number;
   sparkline: number[];
+  source: 'realtime' | 'delayed';
+}
+
+interface NseAllIndexItem {
+  index?: string;
+  last?: number;
+  previousClose?: number;
+  variation?: number;
+  percentChange?: number;
+  open?: number;
+  high?: number;
+  low?: number;
+  yearHigh?: number;
+  yearLow?: number;
+}
+
+interface NseEquityItem {
+  symbol?: string;
+  lastPrice?: number;
+  previousClose?: number;
+  change?: number;
+  pChange?: number;
+  dayHigh?: number;
+  dayLow?: number;
+  yearHigh?: number;
+  yearLow?: number;
+  totalTradedVolume?: number;
+  meta?: {
+    companyName?: string;
+  };
 }
 
 const BROWSER_HEADERS = {
@@ -59,6 +89,204 @@ const BROWSER_HEADERS = {
 };
 
 const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+const isIndianTicker = (symbol: string): boolean => {
+  const s = symbol.toUpperCase();
+  return (
+    s === '^NSEI' ||
+    s === '^BSESN' ||
+    s === '^NSEBANK' ||
+    s === '^CNXIT' ||
+    s === '^CNXSC' ||
+    s === 'NIFTY_MIDCAP_100.NS' ||
+    s.endsWith('.NS') ||
+    s.endsWith('.BO')
+  );
+};
+
+const YAHOO_TO_NSE_INDEX: Record<string, string> = {
+  '^NSEI': 'NIFTY 50',
+  '^NSEBANK': 'NIFTY BANK',
+  '^CNXIT': 'NIFTY IT',
+  'NIFTY_MIDCAP_100.NS': 'NIFTY MIDCAP 100',
+  '^CNXSC': 'NIFTY SMALLCAP 100',
+};
+
+async function fetchNseSessionCookie(timeoutMs = 3000): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch('https://www.nseindia.com', {
+      headers: {
+        'User-Agent': BROWSER_HEADERS['User-Agent'],
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+
+    const headersObj = resp.headers as Headers & { getSetCookie?: () => string[] };
+    const rawCookies = headersObj.getSetCookie
+      ? headersObj.getSetCookie()
+      : [resp.headers.get('set-cookie')].filter((c): c is string => Boolean(c));
+
+    const cookieHeader = rawCookies.map((c) => c.split(';')[0].trim()).filter(Boolean).join('; ');
+    return cookieHeader || null;
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+async function fetchNseJson<T>(url: string, cookie: string, timeoutMs = 3500): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      headers: {
+        'User-Agent': BROWSER_HEADERS['User-Agent'],
+        Accept: 'application/json, text/plain, */*',
+        'Accept-Language': 'en-US,en;q=0.9',
+        Referer: 'https://www.nseindia.com/',
+        Cookie: cookie,
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    const text = await resp.text();
+    if (!text || text.trim().startsWith('<')) return null;
+    return JSON.parse(text) as T;
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+async function fetchNseRealtimeQuotes(
+  requestedSymbols: string[]
+): Promise<Record<string, NormalizedQuote>> {
+  const quotes: Record<string, NormalizedQuote> = {};
+  const needsIndices = requestedSymbols.some((s) => Boolean(YAHOO_TO_NSE_INDEX[s]));
+  const nsStocks = requestedSymbols.filter(
+    (s) => s.toUpperCase().endsWith('.NS') && s !== 'NIFTY_MIDCAP_100.NS'
+  );
+
+  if (!needsIndices && nsStocks.length === 0) return quotes;
+
+  const cookie = await fetchNseSessionCookie(3000);
+  if (!cookie) return quotes;
+
+  const requests: Promise<void>[] = [];
+
+  if (needsIndices) {
+    requests.push(
+      fetchNseJson<{ data?: NseAllIndexItem[] }>(
+        'https://www.nseindia.com/api/allIndices',
+        cookie,
+        3500
+      ).then((payload) => {
+        const list = payload?.data;
+        if (!Array.isArray(list)) return;
+
+        for (const [ySym, nseName] of Object.entries(YAHOO_TO_NSE_INDEX)) {
+          if (!requestedSymbols.includes(ySym)) continue;
+          const match = list.find((item) => item.index === nseName);
+          if (!match || !isFiniteNum(match.last) || match.last <= 0) continue;
+
+          const price = Number(match.last.toFixed(2));
+          const prev = isFiniteNum(match.previousClose) && match.previousClose > 0
+            ? Number(match.previousClose.toFixed(2))
+            : price;
+          const change = isFiniteNum(match.variation)
+            ? Number(match.variation.toFixed(2))
+            : Number((price - prev).toFixed(2));
+          const percentChange = isFiniteNum(match.percentChange)
+            ? Number(match.percentChange.toFixed(2))
+            : prev > 0
+            ? Number(((change / prev) * 100).toFixed(2))
+            : 0;
+
+          quotes[ySym] = {
+            symbol: ySym,
+            name: nseName,
+            currency: 'INR',
+            price,
+            previousClose: prev,
+            change,
+            percentChange,
+            dayHigh: isFiniteNum(match.high) ? Number(match.high.toFixed(2)) : undefined,
+            dayLow: isFiniteNum(match.low) ? Number(match.low.toFixed(2)) : undefined,
+            week52High: isFiniteNum(match.yearHigh) ? Number(match.yearHigh.toFixed(2)) : undefined,
+            week52Low: isFiniteNum(match.yearLow) ? Number(match.yearLow.toFixed(2)) : undefined,
+            sparkline: [prev, price],
+            source: 'realtime',
+          };
+        }
+      })
+    );
+  }
+
+  if (nsStocks.length > 0) {
+    const requestedSet = new Set(nsStocks.map((s) => s.toUpperCase()));
+    const nseIndexEndpoints = [
+      'https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%2050',
+      'https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%20BANK',
+      'https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%20IT',
+    ];
+
+    for (const url of nseIndexEndpoints) {
+      requests.push(
+        fetchNseJson<{ data?: NseEquityItem[] }>(url, cookie, 3500).then((payload) => {
+          const rows = payload?.data;
+          if (!Array.isArray(rows)) return;
+
+          for (const row of rows) {
+            if (!row.symbol) continue;
+            const ySym = `${row.symbol.toUpperCase()}.NS`;
+            if (!requestedSet.has(ySym) || quotes[ySym]) continue;
+            if (!isFiniteNum(row.lastPrice) || row.lastPrice <= 0) continue;
+
+            const price = Number(row.lastPrice.toFixed(2));
+            const prev = isFiniteNum(row.previousClose) && row.previousClose > 0
+              ? Number(row.previousClose.toFixed(2))
+              : price;
+            const change = isFiniteNum(row.change)
+              ? Number(row.change.toFixed(2))
+              : Number((price - prev).toFixed(2));
+            const percentChange = isFiniteNum(row.pChange)
+              ? Number(row.pChange.toFixed(2))
+              : prev > 0
+              ? Number(((change / prev) * 100).toFixed(2))
+              : 0;
+
+            quotes[ySym] = {
+              symbol: ySym,
+              name: row.meta?.companyName || row.symbol,
+              currency: 'INR',
+              price,
+              previousClose: prev,
+              change,
+              percentChange,
+              dayHigh: isFiniteNum(row.dayHigh) ? Number(row.dayHigh.toFixed(2)) : undefined,
+              dayLow: isFiniteNum(row.dayLow) ? Number(row.dayLow.toFixed(2)) : undefined,
+              week52High: isFiniteNum(row.yearHigh) ? Number(row.yearHigh.toFixed(2)) : undefined,
+              week52Low: isFiniteNum(row.yearLow) ? Number(row.yearLow.toFixed(2)) : undefined,
+              volume: isFiniteNum(row.totalTradedVolume) ? row.totalTradedVolume : undefined,
+              sparkline: [prev, price],
+              source: 'realtime',
+            };
+          }
+        })
+      );
+    }
+  }
+
+  await Promise.allSettled(requests);
+  return quotes;
+}
 
 async function fetchYahooChartRaw(
   symbol: string,
@@ -114,8 +342,6 @@ function normalizeDailyQuote(
   const price = isFiniteNum(meta.regularMarketPrice) ? meta.regularMarketPrice : lastDailyClose;
   if (!isFiniteNum(price) || price <= 0) return null;
 
-  // Use yesterday's session close from daily bars whenever >= 2 daily closes exist;
-  // only fall back to meta fields if fewer than 2 daily closes are present.
   let previousClose: number | undefined;
   if (dailyCloses.length >= 2) {
     previousClose = dailyCloses[dailyCloses.length - 2];
@@ -165,6 +391,8 @@ function normalizeDailyQuote(
       : undefined,
     volume: isFiniteNum(meta.regularMarketVolume) ? meta.regularMarketVolume : undefined,
     sparkline,
+    // Yahoo Finance Indian tickers carry ~15m exchange delay; US Yahoo tickers are real-time
+    source: isIndianTicker(symbol) ? 'delayed' : 'realtime',
   };
 }
 
@@ -312,7 +540,12 @@ async function fetchYahooRssNews(regionParam: 'IN' | 'US'): Promise<ParsedNewsIt
         category,
         sentiment,
         source: 'Yahoo Finance',
-        relatedSymbols: relatedSymbols.length > 0 ? relatedSymbols : isIndia ? ['RELIANCE', 'HDFCBANK'] : ['NVDA', 'AAPL'],
+        relatedSymbols:
+          relatedSymbols.length > 0
+            ? relatedSymbols
+            : isIndia
+            ? ['RELIANCE', 'HDFCBANK']
+            : ['NVDA', 'AAPL'],
         url: link,
       });
     }
@@ -327,7 +560,7 @@ async function fetchYahooRssNews(regionParam: 'IN' | 'US'): Promise<ParsedNewsIt
 export default async function handler(req: ServerlessRequest, res: ServerlessResponse) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS');
-  res.setHeader('Cache-Control', 's-maxage=30, stale-while-revalidate=60');
+  res.setHeader('Cache-Control', 's-maxage=5, stale-while-revalidate=10');
 
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -374,17 +607,24 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
       return;
     }
 
-    const quotes: Record<string, NormalizedQuote> = {};
+    const hasIndianSymbols = symbolList.some(isIndianTicker);
+    const nseQuotes = hasIndianSymbols
+      ? await fetchNseRealtimeQuotes(symbolList)
+      : {};
+
+    const quotes: Record<string, NormalizedQuote> = { ...nseQuotes };
+    // Still fetch Yahoo sparklines for NSE-matched symbols if missing intraday curve,
+    // and full Yahoo quotes for ^BSESN, US tickers, or any Indian ticker NSE didn't cover.
+    const remainingSymbols = symbolList.filter((sym) => !quotes[sym]);
     const chunkSize = 8;
 
-    for (let i = 0; i < symbolList.length; i += chunkSize) {
-      const chunk = symbolList.slice(i, i + chunkSize);
+    for (let i = 0; i < remainingSymbols.length; i += chunkSize) {
+      const chunk = remainingSymbols.slice(i, i + chunkSize);
       const settled = await Promise.allSettled(
         chunk.map(async (sym) => {
-          // Fetch 5d/1d for accurate 1-day previousClose AND 1d/5m (or 5d/1h) strictly for sparkline
           const [dailyResult, intradayResult] = await Promise.all([
-            fetchYahooChartRaw(sym, '5d', '1d', 5500),
-            fetchYahooChartRaw(sym, '1d', '5m', 5000),
+            fetchYahooChartRaw(sym, '5d', '1d', 5000),
+            fetchYahooChartRaw(sym, '1d', '5m', 4500),
           ]);
 
           if (!dailyResult) return null;
@@ -394,7 +634,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
             isFiniteNum
           ).length;
           if (!sparkResult || intradayCount < 4) {
-            const hourly5d = await fetchYahooChartRaw(sym, '5d', '1h', 4500);
+            const hourly5d = await fetchYahooChartRaw(sym, '5d', '1h', 4000);
             if (hourly5d) sparkResult = hourly5d;
           }
 
@@ -412,16 +652,22 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     const count = Object.keys(quotes).length;
     if (count === 0) {
       res.status(502).json({
-        error: 'Unable to fetch quotes from Yahoo Finance upstream.',
+        error: 'Unable to fetch quotes from NSE India or Yahoo Finance upstream.',
         quotes: {},
         fetchedAt: new Date().toISOString(),
       });
       return;
     }
 
+    const realtimeCount = Object.values(quotes).filter((q) => q.source === 'realtime').length;
+    const delayedCount = count - realtimeCount;
+    const feedSource: 'realtime' | 'delayed' =
+      realtimeCount >= delayedCount ? 'realtime' : 'delayed';
+
     res.status(200).json({
       quotes,
       count,
+      feedSource,
       fetchedAt: new Date().toISOString(),
     });
     return;
@@ -433,21 +679,38 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     const range = getQueryParam(req.query, 'range') || '1d';
     const interval = getQueryParam(req.query, 'interval') || '15m';
 
-    const [chartResult, dailyResult] = await Promise.all([
-      fetchYahooChartRaw(sym, range, interval, 7000),
+    const [chartResult, dailyResult, nseQuotes] = await Promise.all([
+      fetchYahooChartRaw(sym, range, interval, 6500),
       range === '5d' && interval === '1d'
         ? Promise.resolve(null)
-        : fetchYahooChartRaw(sym, '5d', '1d', 5000),
+        : fetchYahooChartRaw(sym, '5d', '1d', 4500),
+      isIndianTicker(sym) && sym !== '^BSESN'
+        ? fetchNseRealtimeQuotes([sym])
+        : Promise.resolve({} as Record<string, NormalizedQuote>),
     ]);
 
-    if (!chartResult || !chartResult.meta) {
+    const nseQuote = nseQuotes[sym];
+    if (!chartResult && !nseQuote) {
       res.status(502).json({ error: `Failed to fetch chart data for ${sym}.` });
       return;
     }
 
-    const quote = normalizeDailyQuote(sym, dailyResult || chartResult, chartResult);
-    const timestamps = chartResult.timestamp || [];
-    const closes = chartResult.indicators?.quote?.[0]?.close || [];
+    const yahooQuote = chartResult
+      ? normalizeDailyQuote(sym, dailyResult || chartResult, chartResult)
+      : null;
+
+    const quote = nseQuote
+      ? {
+          ...nseQuote,
+          sparkline:
+            yahooQuote && yahooQuote.sparkline.length >= 4
+              ? [...yahooQuote.sparkline.slice(0, -1), nseQuote.price]
+              : nseQuote.sparkline,
+        }
+      : yahooQuote;
+
+    const timestamps = chartResult?.timestamp || [];
+    const closes = chartResult?.indicators?.quote?.[0]?.close || [];
 
     const validTimestamps: number[] = [];
     const validCloses: number[] = [];
@@ -462,7 +725,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     res.status(200).json({
       symbol: sym,
       quote,
-      meta: chartResult.meta,
+      meta: chartResult?.meta,
       timestamps: validTimestamps,
       closes: validCloses,
       fetchedAt: new Date().toISOString(),
