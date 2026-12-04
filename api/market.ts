@@ -81,6 +81,85 @@ interface NseEquityItem {
   };
 }
 
+interface BseSensexItem {
+  indxnm?: string;
+  ltp?: string | number;
+  chg?: string | number;
+  perchg?: string | number;
+  Prev_Close?: string | number;
+  High?: string | number;
+  Low?: string | number;
+}
+
+const parseCommaNumber = (val: unknown): number | undefined => {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : undefined;
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/,/g, '').trim();
+    if (!cleaned || cleaned === '-') return undefined;
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : undefined;
+  }
+  return undefined;
+};
+
+async function fetchBseSensexRealtime(timeoutMs = 3500): Promise<NormalizedQuote | null> {
+  const endpoints = [
+    'https://api.bseindia.com/RealTimeBseIndiaAPI/api/GetSensexData/w',
+    'https://api.bseindia.com/BseIndiaAPI/api/GetSensexData/w',
+  ];
+
+  for (const url of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        headers: {
+          'User-Agent': BROWSER_HEADERS['User-Agent'],
+          Accept: 'application/json, text/plain, */*',
+          Origin: 'https://www.bseindia.com',
+          Referer: 'https://www.bseindia.com/',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+
+      const text = await resp.text();
+      if (!text || text.trim().startsWith('<')) continue;
+      const parsed = JSON.parse(text) as BseSensexItem[];
+      const row = Array.isArray(parsed) ? parsed[0] : undefined;
+      if (!row) continue;
+
+      const price = parseCommaNumber(row.ltp);
+      if (!price || price <= 0) continue;
+
+      const prevClose = parseCommaNumber(row.Prev_Close) ?? price;
+      const change = parseCommaNumber(row.chg) ?? Number((price - prevClose).toFixed(2));
+      const percentChange =
+        parseCommaNumber(row.perchg) ??
+        (prevClose > 0 ? Number(((change / prevClose) * 100).toFixed(2)) : 0);
+
+      return {
+        symbol: '^BSESN',
+        name: 'SENSEX',
+        currency: 'INR',
+        price: Number(price.toFixed(2)),
+        previousClose: Number(prevClose.toFixed(2)),
+        change: Number(change.toFixed(2)),
+        percentChange: Number(percentChange.toFixed(2)),
+        dayHigh: parseCommaNumber(row.High),
+        dayLow: parseCommaNumber(row.Low),
+        sparkline: [Number(prevClose.toFixed(2)), Number(price.toFixed(2))],
+        source: 'realtime',
+      };
+    } catch {
+      clearTimeout(timer);
+    }
+  }
+
+  return null;
+}
+
 const BROWSER_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
@@ -608,11 +687,17 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     }
 
     const hasIndianSymbols = symbolList.some(isIndianTicker);
-    const nseQuotes = hasIndianSymbols
-      ? await fetchNseRealtimeQuotes(symbolList)
-      : {};
+    const wantsSensex = symbolList.includes('^BSESN');
+
+    const [nseQuotes, sensexQuote] = await Promise.all([
+      hasIndianSymbols ? fetchNseRealtimeQuotes(symbolList) : Promise.resolve({} as Record<string, NormalizedQuote>),
+      wantsSensex ? fetchBseSensexRealtime(3500) : Promise.resolve(null),
+    ]);
 
     const quotes: Record<string, NormalizedQuote> = { ...nseQuotes };
+    if (sensexQuote) {
+      quotes['^BSESN'] = sensexQuote;
+    }
     // Still fetch Yahoo sparklines for NSE-matched symbols if missing intraday curve,
     // and full Yahoo quotes for ^BSESN, US tickers, or any Indian ticker NSE didn't cover.
     const remainingSymbols = symbolList.filter((sym) => !quotes[sym]);
@@ -679,7 +764,7 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
     const range = getQueryParam(req.query, 'range') || '1d';
     const interval = getQueryParam(req.query, 'interval') || '15m';
 
-    const [chartResult, dailyResult, nseQuotes] = await Promise.all([
+    const [chartResult, dailyResult, nseQuotes, sensexQuote] = await Promise.all([
       fetchYahooChartRaw(sym, range, interval, 6500),
       range === '5d' && interval === '1d'
         ? Promise.resolve(null)
@@ -687,10 +772,11 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
       isIndianTicker(sym) && sym !== '^BSESN'
         ? fetchNseRealtimeQuotes([sym])
         : Promise.resolve({} as Record<string, NormalizedQuote>),
+      sym === '^BSESN' ? fetchBseSensexRealtime(3500) : Promise.resolve(null),
     ]);
 
-    const nseQuote = nseQuotes[sym];
-    if (!chartResult && !nseQuote) {
+    const realtimeQuote = sensexQuote || nseQuotes[sym];
+    if (!chartResult && !realtimeQuote) {
       res.status(502).json({ error: `Failed to fetch chart data for ${sym}.` });
       return;
     }
@@ -699,13 +785,13 @@ export default async function handler(req: ServerlessRequest, res: ServerlessRes
       ? normalizeDailyQuote(sym, dailyResult || chartResult, chartResult)
       : null;
 
-    const quote = nseQuote
+    const quote = realtimeQuote
       ? {
-          ...nseQuote,
+          ...realtimeQuote,
           sparkline:
             yahooQuote && yahooQuote.sparkline.length >= 4
-              ? [...yahooQuote.sparkline.slice(0, -1), nseQuote.price]
-              : nseQuote.sparkline,
+              ? [...yahooQuote.sparkline.slice(0, -1), realtimeQuote.price]
+              : realtimeQuote.sparkline,
         }
       : yahooQuote;
 
